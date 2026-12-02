@@ -1,0 +1,1138 @@
+#!/usr/bin/env python3
+"""aurora - a friendlier front-end for the Aurora Media Engine (FFmpeg fork).
+
+Zero dependencies. Bring your own aurora-core/ffmpeg binary, or install the
+bundled one next to this script.
+
+Design goals:
+  * quality-first defaults, explicit presets instead of 40 flags
+  * honest progress with ETA, machine-readable --json
+  * batch processing that keeps going and writes a manifest
+  * errors translated into something a human can act on
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+VERSION = "1.0.0"
+PRODUCT = "Aurora Media Engine"
+
+# --------------------------------------------------------------------------
+# presets
+# --------------------------------------------------------------------------
+
+@dataclass
+class Preset:
+    desc: str
+    ext: str
+    vcodec: tuple[str, ...] = ()
+    acodec: tuple[str, ...] = ()
+    crf: int | None = None
+    x264_preset: str | None = None
+    abitrate: str = "128k"
+    vf: str | None = None
+    extra: list[str] = field(default_factory=list)
+    special: str | None = None
+
+
+PRESETS: dict[str, Preset] = {
+    "web": Preset(
+        "H.264/AAC 1080p MP4 for the web (quality-first)",
+        ".mp4", ("libx264", "h264_nvenc", "mpeg4"), ("aac",),
+        crf=20, x264_preset="medium", vf="scale='min(1920,iw)':-2",
+        extra=["-movflags", "+faststart", "-pix_fmt", "yuv420p"],
+    ),
+    "web-4k": Preset(
+        "H.264/AAC 4K MP4 for high-resolution delivery",
+        ".mp4", ("libx264", "h264_nvenc", "mpeg4"), ("aac",),
+        crf=22, x264_preset="slow", vf="scale='min(3840,iw)':-2",
+        extra=["-movflags", "+faststart", "-pix_fmt", "yuv420p"],
+    ),
+    "mobile": Preset(
+        "Small H.264/AAC 720p MP4 for phones",
+        ".mp4", ("libx264", "h264_nvenc", "mpeg4"), ("aac",),
+        crf=24, x264_preset="medium", abitrate="96k",
+        vf="scale='min(1280,iw)':-2",
+        extra=["-movflags", "+faststart", "-pix_fmt", "yuv420p"],
+    ),
+    "archive": Preset(
+        "Lossless FFV1 video + FLAC audio in Matroska",
+        ".mkv", ("ffv1",), ("flac",),
+    ),
+    "audio": Preset(
+        "Opus audio, 128 kbit/s (falls back to AAC/M4A)",
+        ".opus", (), ("libopus", "opus", "aac"), abitrate="128k",
+        extra=["-vn"],
+    ),
+    "audio-flac": Preset(
+        "Lossless FLAC audio",
+        ".flac", (), ("flac",), extra=["-vn"],
+    ),
+    "gif": Preset(
+        "High-quality GIF with a generated palette",
+        ".gif", special="gif",
+    ),
+    "thumb": Preset(
+        "Single JPEG thumbnail (frame at 1s, 1280px wide)",
+        ".jpg", special="thumb",
+    ),
+    "social": Preset(
+        "9:16 1080x1920 H.264/AAC for social feeds",
+        ".mp4", ("libx264", "h264_nvenc", "mpeg4"), ("aac",),
+        crf=21, x264_preset="medium", abitrate="128k",
+        vf="scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+        extra=["-movflags", "+faststart", "-pix_fmt", "yuv420p"],
+    ),
+    "remux": Preset(
+        "Stream copy, no re-encode (fast, lossless container change)",
+        ".mkv", ("copy",), ("copy",),
+    ),
+}
+
+
+# --------------------------------------------------------------------------
+# helpers
+# --------------------------------------------------------------------------
+
+def eprint(*a, **kw):
+    print(*a, file=sys.stderr, **kw)
+
+
+def die(msg: str, code: int = 1):
+    eprint(f"aurora: error: {msg}")
+    raise SystemExit(code)
+
+
+def human_bytes(n: float | int | None) -> str:
+    if n is None:
+        return "?"
+    n = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{n:.0f} {unit}"
+        n /= 1024
+    return "?"
+
+
+_SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]?i?b?|bytes)?\s*$", re.I)
+_SIZE_MULT = {
+    "b": 1, "byte": 1, "bytes": 1,
+    "k": 1000, "kb": 1000, "kib": 1024,
+    "m": 1000 ** 2, "mb": 1000 ** 2, "mib": 1024 ** 2,
+    "g": 1000 ** 3, "gb": 1000 ** 3, "gib": 1024 ** 3,
+    "t": 1000 ** 4, "tb": 1000 ** 4, "tib": 1024 ** 4,
+}
+
+
+def parse_size(text: str) -> int:
+    """Parse '300KB', '1.5MB', '700MiB' or a plain byte count."""
+    m = _SIZE_RE.match(str(text))
+    unit = (m.group(2) or "b").lower() if m else ""
+    if not m or unit not in _SIZE_MULT:
+        die(f"invalid size {text!r}; use e.g. 300KB, 1.5MB, 700MiB")
+    value = int(float(m.group(1)) * _SIZE_MULT[unit])
+    if value < 10_000:
+        die(f"size {text!r} is too small; the smallest useful target is 10KB")
+    return value
+
+
+def parse_kbps(text: str) -> float:
+    """Parse an audio bitrate such as '128k' into kbit/s."""
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([km]?)", str(text), re.I)
+    if not m:
+        return 0.0
+    value = float(m.group(1))
+    unit = (m.group(2) or "").lower()
+    return value * 1000 if unit == "m" else value
+
+
+def human_time(seconds: float | None) -> str:
+    if seconds is None or seconds < 0 or seconds != seconds:
+        return "?"
+    seconds = int(round(seconds))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def where(candidates: list[str]) -> str | None:
+    for c in candidates:
+        if not c:
+            continue
+        p = Path(c)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p.resolve())
+        found = shutil.which(c)
+        if found:
+            return found
+    return None
+
+
+def _required_tool(path: str, label: str) -> str:
+    """Resolve an explicitly requested tool; never silently fall back."""
+    found = where([path])
+    if not found:
+        die(f"{label} not found or not executable: {path}")
+    return found
+
+
+def core_path(explicit: str | None) -> str:
+    here = Path(__file__).resolve().parent
+    if explicit:
+        return _required_tool(explicit, "engine (--core)")
+    env_core = os.environ.get("AURORA_CORE") or os.environ.get("AURORA_FFMPEG")
+    if env_core:
+        return _required_tool(env_core, "engine ($AURORA_CORE)")
+    return where([
+        str(here / "aurora-core"),
+        str(here / "ffmpeg"),
+        str(here.parent / "libexec" / "aurora" / "aurora-core"),
+        "/usr/local/libexec/aurora/aurora-core",
+        "/usr/libexec/aurora/aurora-core",
+        "aurora-core",
+        "ffmpeg",
+    ]) or ""
+
+
+def probe_path(explicit: str | None, core: str) -> str:
+    here = Path(__file__).resolve().parent
+    if explicit:
+        return _required_tool(explicit, "probe (--probe)")
+    env_probe = os.environ.get("AURORA_PROBE") or os.environ.get("AURORA_FFPROBE")
+    if env_probe:
+        return _required_tool(env_probe, "probe ($AURORA_PROBE)")
+    cands = [
+        str(here / "aurora-probe"),
+        str(here / "ffprobe"),
+        str(here.parent / "libexec" / "aurora" / "aurora-probe"),
+        "/usr/local/libexec/aurora/aurora-probe",
+        "/usr/libexec/aurora/aurora-probe",
+    ]
+    if core:
+        cands.append(str(Path(core).with_name("ffprobe")))
+        cands.append(str(Path(core).with_name("aurora-probe")))
+    cands += ["aurora-probe", "ffprobe"]
+    return where(cands) or ""
+
+
+def run_capture(cmd: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, timeout=timeout)
+
+
+def quote(cmd: list[str]) -> str:
+    return " ".join(shlex.quote(c) for c in cmd)
+
+
+# --------------------------------------------------------------------------
+# probe / doctor
+# --------------------------------------------------------------------------
+
+def probe_json(probe: str, src: str, timeout: int = 60) -> dict:
+    if not probe:
+        die("ffprobe/aurora-probe not found; install it or set AURORA_PROBE")
+    p = run_capture([
+        probe, "-v", "error", "-print_format", "json",
+        "-show_format", "-show_streams", src,
+    ], timeout=timeout)
+    if p.returncode != 0:
+        hint = friendly_hint(p.stderr)
+        die(f"could not read {src!r}: {p.stderr.strip().splitlines()[-1] if p.stderr.strip() else 'unknown error'}"
+            + (f"\n  hint: {hint}" if hint else ""))
+    try:
+        return json.loads(p.stdout)
+    except json.JSONDecodeError:
+        die("probe returned invalid JSON")
+
+
+def summarize(info: dict) -> dict:
+    fmt = info.get("format", {})
+    out: dict = {
+        "file": fmt.get("filename"),
+        "format": fmt.get("format_name"),
+        "duration_s": float(fmt["duration"]) if fmt.get("duration") else None,
+        "size_bytes": int(fmt["size"]) if fmt.get("size") else None,
+        "bitrate": int(fmt["bit_rate"]) if fmt.get("bit_rate") else None,
+        "streams": [],
+    }
+    for s in info.get("streams", []):
+        kind = s.get("codec_type")
+        st: dict = {"type": kind, "codec": s.get("codec_name")}
+        if kind == "video":
+            st.update(width=s.get("width"), height=s.get("height"),
+                      fps=s.get("avg_frame_rate", s.get("r_frame_rate")),
+                      pix_fmt=s.get("pix_fmt"))
+            fr = st["fps"]
+            if fr and "/" in fr:
+                a, b = fr.split("/", 1)
+                st["fps_num"] = (float(a) / float(b)) if float(b) else None
+        elif kind == "audio":
+            st.update(sample_rate=int(s["sample_rate"]) if s.get("sample_rate") else None,
+                      channels=s.get("channels"), channel_layout=s.get("channel_layout"))
+        out["streams"].append(st)
+    return out
+
+
+def print_probe_human(s: dict):
+    print(f"file      {s['file']}")
+    print(f"format    {s['format']}")
+    print(f"duration  {human_time(s['duration_s'])}  ({s['duration_s']:.3f}s)" if s["duration_s"] else "duration  ?")
+    print(f"size      {human_bytes(s['size_bytes'])}")
+    if s["bitrate"]:
+        print(f"bitrate   {s['bitrate'] / 1000:.0f} kbit/s")
+    for i, st in enumerate(s["streams"]):
+        if st["type"] == "video":
+            fps = st.get("fps_num")
+            fps_s = f"{fps:.3f} fps" if fps else (st.get("fps") or "?")
+            print(f"video #{i}   {st['codec']}  {st['width']}x{st['height']}  {fps_s}  {st.get('pix_fmt') or ''}".rstrip())
+        elif st["type"] == "audio":
+            print(f"audio #{i}   {st['codec']}  {st.get('sample_rate') or '?'} Hz  "
+                  f"{st.get('channels') or '?'} ch  {st.get('channel_layout') or ''}".rstrip())
+        else:
+            print(f"{st['type']} #{i}   {st['codec']}")
+
+
+def core_encoders(core: str) -> set[str]:
+    if not core:
+        return set()
+    p = run_capture([core, "-hide_banner", "-encoders"], timeout=30)
+    names = set()
+    for line in p.stdout.splitlines():
+        m = re.match(r"\s*[A-Z.]{6}\s+(\S+)", line)
+        if m:
+            names.add(m.group(1))
+    return names
+
+
+def core_filters(core: str) -> set[str]:
+    p = run_capture([core, "-hide_banner", "-filters"], timeout=30)
+    names = set()
+    for line in p.stdout.splitlines():
+        # FFmpeg 7 prints 3 flag columns, 9.x prints 2; accept both.
+        m = re.match(r"\s*[A-Z.]{2,3}\s+(\S+)", line)
+        if m:
+            names.add(m.group(1))
+    return names
+
+
+def doctor(args) -> int:
+    core = core_path(args.core)
+    probe = probe_path(args.probe, core)
+    checks: list[tuple[str, bool, str]] = []
+    checks.append(("aurora-core found", bool(core), core or "not found"))
+    checks.append(("aurora-probe found", bool(probe), probe or "not found"))
+    encs = core_encoders(core) if core else set()
+    filters = core_filters(core) if core else set()
+    optional = {"libx264", "libopus", "ffv1", "flac"}
+    for want in ("libx264", "aac", "libopus", "ffv1", "flac"):
+        have = want in encs
+        tag = "available" if have else ("missing (optional)" if want in optional else "missing")
+        checks.append((f"encoder {want}", have, tag))
+    for want in ("scale", "palettegen", "paletteuse"):
+        checks.append((f"filter {want}", want in filters, "available" if want in filters else "missing"))
+    hw_lines = run_capture([core, "-hide_banner", "-hwaccels"], timeout=30).stdout.splitlines() if core else []
+    hw = [ln.strip() for ln in hw_lines[1:] if ln.strip()]
+    checks.append(("hardware acceleration", bool(hw), ", ".join(hw) or "none (software)"))
+
+    resolution = {}
+    for name, p in PRESETS.items():
+        resolution[name] = {
+            "video": choose(p.vcodec, encs) if p.vcodec else None,
+            "audio": choose(p.acodec, encs) if p.acodec else None,
+            "container": p.ext,
+        }
+
+    # A minimal but functional core is not an error. Only the engine/probe and
+    # the AAC encoder/scale filter used by the default presets are required.
+    required_ok = (bool(core) and bool(probe)
+                   and "aac" in encs and "scale" in filters)
+    warnings = [name for name, ok, detail in checks
+                if not ok and "(optional)" in detail]
+
+    if args.json:
+        print(json.dumps({"ok": required_ok, "core": core, "probe": probe,
+                          "warnings": warnings,
+                          "checks": [{"check": c, "ok": ok, "detail": d} for c, ok, d in checks],
+                          "presets": resolution}, indent=2))
+    else:
+        print(f"{PRODUCT} doctor")
+        print(f"  aurora    {VERSION}")
+        for name, ok, detail in checks:
+            mark = "ok" if ok else ("--" if ("(optional)" in detail or name == "hardware acceleration") else "!!")
+            print(f"  [{mark}] {name:<24} {detail}")
+        print("\npreset resolution:")
+        for name, r in resolution.items():
+            if name == "audio" and r["audio"] != "libopus":
+                r["container"] = ".m4a"
+            v = r["video"] or "-"
+            a = r["audio"] or "-"
+            warn = "  (fallback)" if ((p := PRESETS[name]).vcodec and v not in ("-", p.vcodec[0], "copy")) else ""
+            print(f"  {name:<12} {v:<12} {a:<8} {r['container']}{warn}")
+        if warnings:
+            print("\nnote: optional encoders are missing; affected presets fall back to a "
+                  "compatible codec (for example MPEG-4 Part 2 instead of H.264).")
+    return 0 if required_ok else 1
+
+
+# --------------------------------------------------------------------------
+# command builder
+# --------------------------------------------------------------------------
+
+def choose(cands: tuple[str, ...], available: set[str]) -> str | None:
+    if not cands:
+        return None
+    if not available:
+        return cands[0]
+    for c in cands:
+        if c in available or c == "copy":
+            return c
+    return ""
+
+
+def build_convert_cmd(args, preset: Preset, src: str, dst: str) -> list[str]:
+    core = core_path(args.core)
+    if not core:
+        die("Aurora core not found. Install it next to this script or set AURORA_CORE.")
+    available = core_encoders(core)
+    cmd = [core, "-hide_banner", "-nostdin", "-y"]
+    if args.ss is not None and preset.special != "thumb":
+        cmd += ["-ss", str(args.ss)]
+    cmd += ["-i", src]
+
+    if preset.special == "thumb":
+        dur = getattr(args, "_duration", None)
+        default_t = min(1.0, max(dur * 0.5, 0.1)) if dur else 1.0
+        t = args.ss if args.ss is not None else default_t
+        cmd += ["-ss", str(t), "-frames:v", "1",
+                "-vf", preset.vf or "scale='min(1280,iw)':-2",
+                "-q:v", "2", dst]
+        if args.dry_run:
+            return cmd
+        return cmd
+
+    if preset.special == "gif":
+        fps = args.fps or 12
+        width = args.width or 640
+        vf = (f"fps={fps},scale={width}:-1:flags=lanczos,split[s0][s1];"
+              f"[s0]palettegen=max_colors=256[p];[s1][p]paletteuse=dither=bayer")
+        if args.t:
+            cmd += ["-t", str(args.t)]
+        cmd += ["-vf", vf, "-loop", "0", dst]
+        if args.dry_run:
+            return cmd
+        return cmd
+
+    vcodec = choose(preset.vcodec, available)
+    if vcodec is None and preset.vcodec:
+        die("no usable video encoder in this core")
+    if vcodec == "":
+        die(f"none of these encoders are available: {', '.join(preset.vcodec)}; run `aurora doctor`")
+    acodec = choose(preset.acodec, available)
+    if acodec == "":
+        die(f"none of these audio encoders are available: {', '.join(preset.acodec)}; run `aurora doctor`")
+
+    # The container decides which codecs are legal. Extensions must win over
+    # preset defaults: .webm cannot carry H.264/AAC, .m4a cannot carry Opus.
+    suffix = Path(dst).suffix.lower()
+    if suffix == ".webm":
+        if preset.vcodec:
+            vcodec = choose(("libvpx-vp9", "libvpx", "libaom-av1", "av1"), available)
+            if not vcodec:
+                die("WebM needs a VP8/VP9/AV1 encoder; use .mp4 or a full engine")
+        acodec = choose(("libopus", "libvorbis"), available)
+        if not acodec:
+            die("WebM needs Opus/Vorbis audio; use .mp4 or a full engine")
+    elif suffix in (".m4a", ".m4b", ".mp4", ".mov", ".3gp") and acodec in ("libopus", "opus", "libvorbis"):
+        if "aac" in available:
+            acodec = "aac"
+        else:
+            die("this container cannot carry Opus and no AAC encoder is available; "
+                "write .opus/.ogg instead")
+
+    if vcodec and vcodec != "copy":
+        cmd += ["-c:v", vcodec]
+        target_kbps = getattr(args, "_video_kbps", None)
+        if vcodec in ("libx264", "libx265"):
+            if preset.x264_preset:
+                cmd += ["-preset", preset.x264_preset]
+            if target_kbps:
+                cmd += ["-b:v", f"{int(target_kbps)}k",
+                        "-maxrate", f"{int(target_kbps * 1.5)}k",
+                        "-bufsize", f"{int(target_kbps * 2)}k"]
+            elif preset.crf is not None:
+                cmd += ["-crf", str(preset.crf)]
+        elif vcodec.startswith(("libvpx", "libaom")):
+            if target_kbps:
+                cmd += ["-b:v", f"{int(target_kbps)}k"]
+            else:
+                cmd += ["-crf", str(preset.crf if preset.crf is not None else 32), "-b:v", "0"]
+        elif vcodec == "h264_nvenc" and preset.crf is not None:
+            cmd += ["-rc", "vbr", "-cq", str(preset.crf)]
+        elif preset.crf is not None and vcodec.startswith("mpeg4"):
+            if target_kbps:
+                cmd += ["-b:v", f"{int(target_kbps)}k"]
+            else:
+                # mpeg4 uses qscale, not crf
+                cmd += ["-q:v", "3"]
+    elif vcodec == "copy":
+        cmd += ["-c:v", "copy"]
+
+    if acodec and acodec != "copy":
+        cmd += ["-c:a", acodec]
+        if acodec == "opus":
+            # FFmpeg's native Opus encoder is flagged experimental.
+            cmd += ["-strict", "-2"]
+        if acodec != "flac":
+            cmd += ["-b:a", preset.abitrate]
+    elif acodec == "copy":
+        cmd += ["-c:a", "copy"]
+
+    vf = preset.vf
+    if args.scale:
+        vf = f"scale={args.scale}"
+    if args.width and preset.special is None:
+        vf = f"scale={args.width}:-2"
+    if vf:
+        cmd += ["-vf", vf]
+
+    cmd += preset.extra
+    if args.extra:
+        cmd += args.extra
+    if args.t:
+        cmd += ["-t", str(args.t)]
+    if args.fps and preset.special is None:
+        cmd += ["-r", str(args.fps)]
+    if args.metadata:
+        for kv in args.metadata:
+            cmd += ["-metadata", kv]
+
+    pass_no = getattr(args, "_pass", None)
+    if pass_no == 1:
+        # Analysis pass: muxer-specific options (e.g. -movflags) do not apply
+        # to the null muxer, and audio need not be encoded twice.
+        cleaned: list[str] = []
+        i = 0
+        while i < len(cmd):
+            if cmd[i] in ("-movflags", "-metadata"):
+                i += 2
+                continue
+            cleaned.append(cmd[i])
+            i += 1
+        cmd = cleaned
+    if pass_no:
+        # Pass options must be restricted to the video stream: a global -pass
+        # also reaches the audio encoder and makes it look for its own log.
+        cmd += ["-pass:v", str(pass_no), "-passlogfile:v", str(args._passlog)]
+    if pass_no == 1:
+        cmd += ["-an", "-f", "null", os.devnull]
+        return cmd
+
+    cmd += ["-progress", "pipe:1", "-nostats", "-loglevel", "warning", dst]
+    return cmd
+
+
+# --------------------------------------------------------------------------
+# error translation
+# --------------------------------------------------------------------------
+
+HINTS = [
+    (r"No such file or directory", "check the input path (and quote paths with spaces)."),
+    (r"Unknown encoder", "that encoder is not in this build; run `aurora doctor` and pick another preset."),
+    (r"Encoder .* not found", "that encoder is not in this build; run `aurora doctor`."),
+    (r"Invalid data found when processing input", "the file is corrupt or the format is not supported by this core."),
+    (r"height not divisible by 2|width not divisible by 2", "add --scale 'trunc(iw/2)*2:trunc(ih/2)*2' or use the web preset."),
+    (r"Permission denied", "you cannot write there; choose another output directory."),
+    (r"No space left on device", "the disk is full."),
+    (r"Output file .* already exists", "aurora already passes -y; another process may be writing the same file."),
+    (r"not supported", "the container/codec combination is unsupported; try .mkv or a different preset."),
+    (r"Conversion failed", "encoding failed; see the lines above for the first real error."),
+]
+
+
+def friendly_hint(stderr: str) -> str | None:
+    for pat, hint in HINTS:
+        if re.search(pat, stderr, re.I):
+            return hint
+    return None
+
+
+# --------------------------------------------------------------------------
+# progress
+# --------------------------------------------------------------------------
+
+class Progress:
+    def __init__(self, duration: float | None, json_mode: bool, quiet: bool = False):
+        self.duration = duration
+        self.json_mode = json_mode
+        self.quiet = quiet
+        self.tty = sys.stderr.isatty()
+        self.start = time.monotonic()
+        self.last_render = 0.0
+        self.last_pct = -10
+        self.last_media = 0.0
+        self.json_last = None
+
+    def update(self, data: dict) -> None:
+        try:
+            out_us = int(data.get("out_time_us") or data.get("out_time_ms") or 0)
+        except ValueError:
+            out_us = 0
+        media = out_us / 1_000_000
+        # FFmpeg emits an empty progress block when it flushes its first frame;
+        # never let visible progress move backwards.
+        if self.duration and media < self.last_media:
+            media = self.last_media
+        self.last_media = media
+        pct = min(media / self.duration * 100, 100.0) if self.duration else None
+        speed = data.get("speed", "").strip().rstrip("x")
+        try:
+            speed_f = float(speed) if speed and speed != "N/A" else None
+        except ValueError:
+            speed_f = None
+        eta = (max(self.duration - media, 0) / speed_f) if (self.duration and speed_f) else None
+        if self.quiet:
+            return
+        if self.json_mode:
+            marker = (round(media, 3), round(pct, 1) if pct is not None else None)
+            if marker == self.json_last:
+                return
+            self.json_last = marker
+            print(json.dumps({"event": "progress", "media_s": round(media, 3),
+                              "percent": round(pct, 1) if pct is not None else None,
+                              "speed": speed_f, "eta_s": round(eta, 1) if eta else None}),
+                  flush=True)
+            return
+        now = time.monotonic()
+        if pct is not None:
+            if self.tty:
+                if now - self.last_render < 0.2:
+                    return
+                self.last_render = now
+                width = 24
+                filled = int(width * min(pct, 100) / 100)
+                bar = "#" * filled + "-" * (width - filled)
+                eprint(f"\r[{bar}] {pct:5.1f}%  {human_time(media)} / {human_time(self.duration)}"
+                       f"  {speed_f or 0:.1f}x  ETA {human_time(eta)}", end="")
+            elif pct - self.last_pct >= 10:
+                self.last_pct = pct
+                eprint(f"  {pct:5.1f}%  {human_time(media)} / {human_time(self.duration)}"
+                       f"  {speed_f or 0:.1f}x  ETA {human_time(eta)}")
+
+    def finish(self) -> None:
+        if self.tty and not self.json_mode:
+            eprint()
+
+
+def run_with_progress(cmd: list[str], duration: float | None, json_mode: bool,
+                      quiet: bool = False) -> tuple[int, str]:
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         bufsize=1)
+    prog = Progress(duration, json_mode, quiet)
+    err_chunks: list[str] = []
+
+    def drain_stderr() -> None:
+        if p.stderr is not None:
+            err_chunks.append(p.stderr.read())
+
+    errt = threading.Thread(target=drain_stderr, daemon=True)
+    errt.start()
+    assert p.stdout is not None
+    cur: dict = {}
+    for line in p.stdout:
+        line = line.strip()
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        cur[k] = v
+        if k == "progress":
+            prog.update(cur)
+            cur = {}
+    p.wait()
+    errt.join(timeout=5)
+    err = "".join(err_chunks)
+    prog.finish()
+    return p.returncode, err
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+
+def cmd_convert(args) -> int:
+    core = core_path(args.core) if (not args.dry_run or args.core) else "aurora-core"
+    probe = probe_path(args.probe, core)
+    src, dst = args.input, args.output
+    if not os.path.exists(src):
+        die(f"input not found: {src}")
+
+    preset = PRESETS[args.preset]
+    available = core_encoders(core) if (core and not args.dry_run and not args.explain) else set()
+
+    # Minimal builds often lack libopus; the preset promises an AAC/M4A
+    # fallback, so switch the container and codec together instead of writing
+    # an empty .opus file that no player can open.
+    audio_fallback = False
+    if (args.preset == "audio" and available
+            and "libopus" not in available and "opus" not in available
+            and "aac" in available):
+        preset = replace(preset, acodec=("aac",), ext=".m4a",
+                         desc="AAC audio, 128 kbit/s (this core has no Opus encoder)")
+        audio_fallback = True
+
+    if dst is None:
+        src_path = Path(src)
+        dst = str(src_path.with_name(f"{src_path.stem}-{args.preset}{preset.ext}"))
+    elif os.path.abspath(dst) == os.path.abspath(src):
+        die(f"output would overwrite the input: {src}\n"
+            f"  hint: pass a different output path, e.g. "
+            f"{Path(src).stem}-{args.preset}{preset.ext}")
+    if not os.path.isdir(os.path.dirname(os.path.abspath(dst))):
+        die(f"output directory does not exist: {os.path.dirname(dst)}")
+
+    # A few presets are tied to one container/codec family. Fail before
+    # launching the engine with a raw muxer dump the user cannot act on.
+    locked = {
+        "archive": ((".mkv", ".avi"), "FFV1 video + FLAC audio"),
+        "audio-flac": ((".flac", ".oga"), "FLAC audio"),
+        "gif": ((".gif",), "animated GIF"),
+        "thumb": ((".jpg", ".jpeg", ".png", ".webp"), "a still image"),
+    }
+    suffix = Path(dst).suffix.lower()
+    if args.preset in locked:
+        suffixes, what = locked[args.preset]
+        if suffix not in suffixes:
+            fixed = str(Path(dst).with_suffix(preset.ext))
+            die(f"{args.preset} writes {what} and cannot use {suffix or 'no extension'}: {dst}\n"
+                f"  hint: use {fixed} (or omit the output path)")
+    if audio_fallback and suffix not in (".m4a", ".mp4", ".aac", ".m4b"):
+        die(f"this core has no Opus encoder; use an .m4a output instead of {suffix}")
+
+    if args.scale and not re.match(r"^[^:\s]+:[^:\s]+$", str(args.scale)):
+        die(f"invalid --scale {args.scale!r}; expected WIDTH:HEIGHT, e.g. 1280:-2")
+    if args.width is not None and (not str(args.width).isdigit() or int(args.width) < 2):
+        die(f"invalid --width {args.width!r}; expected a positive pixel count")
+    if args.fps is not None and (not str(args.fps).replace(".", "", 1).isdigit()
+                                 or float(args.fps) <= 0):
+        die(f"invalid --fps {args.fps!r}; expected a positive frame rate")
+
+    if not args.dry_run and not args.explain and os.path.exists(dst) and not args.overwrite:
+        die(f"output exists: {dst} (use --overwrite)")
+
+    duration = None
+    if probe and (getattr(args, "target_size", None) or not (args.dry_run or args.explain)):
+        try:
+            info = probe_json(probe, src)
+            d = info.get("format", {}).get("duration")
+            duration = float(d) if d else None
+        except SystemExit:
+            raise
+        except Exception:
+            duration = None
+
+    args._duration = duration
+
+    target_bytes = parse_size(args.target_size) if getattr(args, "target_size", None) else None
+    if target_bytes:
+        if preset.special in ("gif", "thumb") or not preset.vcodec or preset.vcodec == ("copy",):
+            die("--target-size works with video presets, not "
+                + (preset.special or "stream copy"))
+        if preset.vcodec in (("ffv1",),) or preset.acodec == ("flac",):
+            die("--target-size cannot be used with the lossless archive preset")
+        if not duration or duration <= 0:
+            die("cannot target a size: input duration is unknown; pass --t or use a preset")
+        audio_kbps = (parse_kbps(preset.abitrate)
+                      if preset.acodec and preset.acodec[0] not in ("copy", "flac") else 0.0)
+        total_kbps = target_bytes * 8 / duration / 1000.0
+        if total_kbps <= audio_kbps + 50:
+            die(f"target {human_bytes(target_bytes)} is too small for "
+                f"{human_time(duration)} of video plus audio")
+        # 4% headroom for the container; two-pass x264 lands within a few %.
+        args._video_kbps = max(50.0, (total_kbps - audio_kbps) * 0.96)
+
+    cmd = build_convert_cmd(args, preset, src, dst)
+    if args.explain or args.dry_run:
+        print(quote(cmd))
+        return 0
+
+    chosen_v = choose(preset.vcodec, available) if preset.vcodec else None
+    chosen_a = choose(preset.acodec, available) if preset.acodec else None
+    if not args.quiet:
+        if chosen_v and chosen_v not in ("copy", preset.vcodec[0]):
+            eprint(f"aurora: note: {preset.vcodec[0]} unavailable; using {chosen_v}")
+        if chosen_a and chosen_a not in ("copy", preset.acodec[0]):
+            eprint(f"aurora: note: {preset.acodec[0]} unavailable; using {chosen_a}")
+        if (available and args.preset in ("web", "web-4k", "mobile", "social")
+                and "libx264" not in available and "h264_nvenc" not in available):
+            eprint("aurora: note: this core has no H.264 encoder; using MPEG-4 Part 2 (lower quality)")
+        desc = preset.desc
+        if chosen_v and chosen_v not in ("copy", preset.vcodec[0]):
+            desc = desc.replace("H.264/AAC", f"{chosen_v}/AAC").replace("H.264", chosen_v)
+        eprint(f"aurora: {Path(src).name} -> {Path(dst).name}  [{args.preset}] {desc}")
+        if duration:
+            eprint(f"aurora: duration {human_time(duration)}")
+
+    def encode_target(kbps: float) -> tuple[int, str, float]:
+        """Run both analysis and encode passes; return (rc, stderr, elapsed)."""
+        args._video_kbps = kbps
+        logdir = tempfile.mkdtemp(prefix="aurora-pass-")
+        args._passlog = os.path.join(logdir, "aurora")
+        started = time.monotonic()
+        try:
+            args._pass = 1
+            cmd1 = build_convert_cmd(args, preset, src, dst)
+            if not args.quiet:
+                eprint(f"aurora: pass 1/2 (analysing for {human_bytes(target_bytes)})")
+            rc1, err1 = run_with_progress(cmd1, duration, args.json, True)
+            if rc1 != 0:
+                return rc1, err1, time.monotonic() - started
+            args._pass = 2
+            cmd2 = build_convert_cmd(args, preset, src, dst)
+            if not args.quiet:
+                eprint(f"aurora: pass 2/2 ({int(kbps)} kbit/s video, target "
+                       f"{human_bytes(target_bytes)})")
+            rc2, err2 = run_with_progress(cmd2, duration, args.json, args.quiet)
+            return rc2, err2, time.monotonic() - started
+        finally:
+            args._pass = None
+            shutil.rmtree(logdir, ignore_errors=True)
+
+    if target_bytes:
+        kbps = args._video_kbps
+        for attempt in (1, 2):
+            rc, err, elapsed = encode_target(kbps)
+            if rc != 0 or not os.path.exists(dst):
+                break
+            actual = os.path.getsize(dst)
+            if actual > target_bytes * 1.08 and attempt == 1:
+                kbps = max(50.0, kbps * target_bytes / actual * 0.94)
+                if not args.quiet:
+                    eprint(f"aurora: note: {human_bytes(actual)} overshot the target; "
+                           "retrying with a lower bitrate")
+                continue
+            break
+    else:
+        t0 = time.monotonic()
+        rc, err = run_with_progress(cmd, duration, args.json, args.quiet)
+        elapsed = time.monotonic() - t0
+
+    if rc != 0:
+        # A failed muxer can leave a zero-byte or truncated file behind; never
+        # leave something that looks like a successful result.
+        if os.path.exists(dst) and not args.dry_run:
+            try:
+                os.unlink(dst)
+                if not args.quiet:
+                    eprint("aurora: removed incomplete output")
+            except OSError:
+                pass
+        tail = "\n".join(err.strip().splitlines()[-12:])
+        hint = friendly_hint(err)
+        if args.json:
+            print(json.dumps({"event": "error", "exit": rc, "error": tail, "hint": hint}))
+        else:
+            eprint(f"aurora: encode failed (exit {rc})")
+            if tail:
+                eprint(tail)
+            if hint:
+                eprint(f"hint: {hint}")
+        return 1
+
+    if not os.path.exists(dst):
+        msg = (f"the engine exited successfully but wrote no output: {dst}\n"
+               "  hint: the seek may be past the end of the clip; try --ss 0")
+        if args.json:
+            print(json.dumps({"event": "error", "exit": 1, "error": msg}))
+        else:
+            eprint(f"aurora: error: {msg}")
+        return 1
+    size = os.path.getsize(dst) if os.path.exists(dst) else None
+    if not size:
+        if args.json:
+            print(json.dumps({"event": "error", "exit": 1,
+                              "error": "encoder produced no output", "hint": None}))
+        else:
+            eprint("aurora: encode finished but produced no output; try a different preset")
+        return 1
+    if args.json:
+        print(json.dumps({"event": "done", "output": dst, "bytes": size,
+                          "elapsed_s": round(elapsed, 2)}))
+    elif not args.quiet:
+        eprint(f"aurora: done in {human_time(elapsed)} -> {dst} ({human_bytes(size)})")
+    return 0
+
+
+def cmd_probe(args) -> int:
+    if not os.path.exists(args.input):
+        die(f"input not found: {args.input}")
+    core = core_path(args.core)
+    probe = probe_path(args.probe, core)
+    info = probe_json(probe, args.input)
+    s = summarize(info)
+    if args.json:
+        print(json.dumps(s, indent=2))
+    else:
+        print_probe_human(s)
+    return 0
+
+
+def cmd_presets(args) -> int:
+    if args.json:
+        print(json.dumps({k: {"description": p.desc, "extension": p.ext,
+                              "video": list(p.vcodec), "audio": list(p.acodec)}
+                          for k, p in PRESETS.items()}, indent=2))
+        return 0
+    width = max(map(len, PRESETS))
+    print(f"{'preset':<{width}}  {'output':<7} description")
+    for name, p in PRESETS.items():
+        print(f"{name:<{width}}  {p.ext:<7} {p.desc}")
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    return doctor(args)
+
+
+def cmd_version(args) -> int:
+    core = core_path(args.core)
+    print(f"aurora {VERSION} ({PRODUCT})")
+    if core:
+        p = run_capture([core, "-hide_banner", "-version"], timeout=20)
+        first = (p.stdout or p.stderr).splitlines()[0] if (p.stdout or p.stderr) else core
+        print(f"core: {first}")
+        print(f"path: {core}")
+    else:
+        print("core: not found")
+    return 0
+
+
+def find_lens() -> str | None:
+    here = Path(__file__).resolve().parent
+    cands = [
+        os.environ.get("AURORA_LENS", ""),
+        str(here / "aurora-lens"),
+        str(here / "aurora_lens.py"),
+        str(here / "lens" / "aurora-lens"),
+        str(here.parent / "aurora-lens" / "aurora-lens"),
+        "aurora-lens",
+    ]
+    return where(cands)
+
+
+def cmd_lens(args) -> int:
+    lens = find_lens()
+    if not lens:
+        die("Aurora Lens not found; install aurora-lens next to aurora or set AURORA_LENS")
+    cmd = ([sys.executable, lens] if lens.endswith(".py") else [lens]) + list(args.lens_args)
+    return subprocess.run(cmd).returncode
+
+
+MEDIA_SUFFIXES = {
+    ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".ts", ".m2ts", ".3gp",
+    ".mp3", ".m4a", ".aac", ".opus", ".ogg", ".flac", ".wav", ".wma", ".aiff",
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif",
+}
+
+
+def expand_inputs(patterns: list[str]) -> list[str]:
+    out: list[str] = []
+    for pat in patterns:
+        if os.path.isdir(pat):
+            # A directory is the most natural batch input: take its media files.
+            out.extend(str(p) for p in sorted(Path(pat).iterdir())
+                       if p.is_file() and not p.name.startswith(".")
+                       and p.suffix.lower() in MEDIA_SUFFIXES)
+        elif any(ch in pat for ch in "*?["):
+            matches = sorted(glob.glob(pat))
+            out.extend(m for m in matches if Path(m).is_file())
+        else:
+            out.append(pat)
+    return out
+
+
+def cmd_batch(args) -> int:
+    inputs = expand_inputs(args.inputs)
+    if not inputs:
+        die("no input files matched")
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    preset = PRESETS[args.preset]
+    used: set[str] = set()
+    skipped: list[dict] = []
+    jobs: list[tuple[str, str]] = []
+    for src in inputs:
+        base = Path(src).stem
+        dst = out_dir / (base + preset.ext)
+        # Same-named inputs from different folders must never race for one
+        # output path. Reserve names sequentially before starting workers.
+        n = 2
+        while str(dst) in used:
+            dst = out_dir / f"{base}-{n}{preset.ext}"
+            n += 1
+        if dst.exists() and not args.overwrite:
+            skipped.append({"source": src, "output": str(dst), "reason": "exists"})
+            continue
+        used.add(str(dst))
+        jobs.append((src, str(dst)))
+    if not jobs:
+        eprint(f"aurora: nothing to do ({len(skipped)} output(s) already exist; use --overwrite)")
+        if args.json:
+            print(json.dumps({"event": "batch_done", "total": 0, "failed": 0,
+                              "skipped": len(skipped), "manifest": None}))
+        return 0
+    if not args.quiet:
+        extra = f", {len(skipped)} skipped" if skipped else ""
+        eprint(f"aurora: batch {len(jobs)} file(s), preset {args.preset}, {args.jobs} worker(s){extra}")
+
+    results = []
+    failures = 0
+
+    def one(job):
+        src, dst = job
+        ns = argparse.Namespace(
+            core=args.core, probe=args.probe, json=False, quiet=True,
+            input=src, output=dst, preset=args.preset, overwrite=args.overwrite,
+            explain=False, dry_run=False, ss=None, t=None, scale=None,
+            width=None, fps=None, metadata=None, extra=None,
+        )
+        try:
+            rc = cmd_convert(ns)
+        except SystemExit as e:
+            rc = int(e.code or 1)
+        return src, dst, rc
+
+    with ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        futs = {ex.submit(one, j): j for j in jobs}
+        for fut in as_completed(futs):
+            src, dst, rc = fut.result()
+            results.append({"source": src, "output": dst, "exit": rc})
+            if rc != 0:
+                failures += 1
+                eprint(f"  FAIL {src}" + ("" if args.quiet else f" -> {dst}"))
+            elif not args.quiet:
+                eprint(f"  ok   {src} -> {dst}")
+
+    results.sort(key=lambda r: r["source"])
+    manifest = out_dir / "aurora-manifest.json"
+    manifest.write_text(json.dumps({"preset": args.preset, "total": len(results),
+                                    "failed": failures, "skipped": len(skipped),
+                                    "skipped_files": skipped,
+                                    "results": results}, indent=2))
+    if args.json:
+        print(json.dumps({"event": "batch_done", "total": len(results),
+                          "failed": failures, "skipped": len(skipped),
+                          "manifest": str(manifest)}))
+    elif not args.quiet:
+        eprint(f"aurora: {len(results) - failures}/{len(results)} succeeded; manifest {manifest}")
+    return 1 if failures else 0
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def add_common(p: argparse.ArgumentParser):
+    p.add_argument("--core", help="path to aurora-core/ffmpeg (default: bundled or $AURORA_CORE)")
+    p.add_argument("--probe", help="path to aurora-probe/ffprobe")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--quiet", "-q", action="store_true", help="suppress non-error output")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="aurora",
+        description=f"{PRODUCT}: a friendlier FFmpeg. Quality-first presets, real progress, batch mode.",
+        epilog="Examples:\n  aurora convert in.mov out.mp4 --preset web\n  aurora probe in.mov --json\n  aurora batch '*.mov' --out-dir web --preset web --jobs 4\n  aurora doctor\n  aurora lens --help",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument("--version", action="version", version=f"aurora {VERSION} ({PRODUCT})")
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    c = sub.add_parser("convert", help="transcode a file with a preset")
+    c.add_argument("input")
+    c.add_argument("output", nargs="?")
+    c.add_argument("--preset", "-p", choices=sorted(PRESETS), default="web")
+    c.add_argument("--overwrite", "-y", action="store_true")
+    c.add_argument("--explain", action="store_true", help="print the exact core command and exit")
+    c.add_argument("--dry-run", action="store_true", help="validate and print command, do not encode")
+    c.add_argument("--ss", type=float, help="seek to this time (seconds)")
+    c.add_argument("--t", type=float, help="stop after this many seconds")
+    c.add_argument("--scale", help="custom scale filter, e.g. 1280:-2")
+    c.add_argument("--width", type=int, help="target width")
+    c.add_argument("--fps", type=float, help="target frame rate")
+    c.add_argument("--target-size", "--size", dest="target_size", metavar="SIZE",
+                   help="shrink to a target file size, e.g. 300KB or 8MB (two-pass)")
+    c.add_argument("--metadata", action="append", metavar="KEY=VALUE")
+    c.add_argument("--extra", nargs=argparse.REMAINDER, help="extra args passed to the core")
+    add_common(c)
+
+    p = sub.add_parser("probe", help="inspect a media file")
+    p.add_argument("input")
+    add_common(p)
+
+    sub.add_parser("presets", help="list quality presets").add_argument("--json", action="store_true")
+
+    d = sub.add_parser("doctor", help="check the installed core, encoders and filters")
+    add_common(d)
+
+    b = sub.add_parser("batch", help="transcode many files, continue on error, write a manifest")
+    b.add_argument("inputs", nargs="+")
+    b.add_argument("--out-dir", "-o", required=True)
+    b.add_argument("--preset", "-p", choices=sorted(PRESETS), default="web")
+    b.add_argument("--jobs", "-j", type=int, default=min(4, os.cpu_count() or 2))
+    b.add_argument("--overwrite", "-y", action="store_true")
+    add_common(b)
+
+    v = sub.add_parser("version", help="show version and core path")
+    v.add_argument("--core")
+
+    ln = sub.add_parser("lens", help="per-title encode optimisation (Aurora Lens)",
+                        add_help=False)
+    ln.add_argument("lens_args", nargs=argparse.REMAINDER)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Aurora Lens owns its own argument surface; pass every flag through
+    # untouched instead of making argparse validate another tool's options.
+    if argv and argv[0] == "lens":
+        lens = find_lens()
+        if not lens:
+            die("Aurora Lens not found; install aurora-lens next to aurora or set AURORA_LENS")
+        cmd = ([sys.executable, lens] if lens.endswith(".py") else [lens]) + argv[1:]
+        return subprocess.run(cmd).returncode
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    try:
+        return {
+            "convert": cmd_convert,
+            "probe": cmd_probe,
+            "presets": cmd_presets,
+            "doctor": cmd_doctor,
+            "batch": cmd_batch,
+            "version": cmd_version,
+            "lens": cmd_lens,
+        }[args.command](args)
+    except KeyboardInterrupt:
+        eprint("\naurora: interrupted")
+        return 130
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

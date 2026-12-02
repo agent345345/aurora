@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Aurora Media Engine — media, illuminated.">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070A12"/>
+      <stop offset="0.55" stop-color="#0A1022"/>
+      <stop offset="1" stop-color="#0D0A1C"/>
+    </linearGradient>
+    <linearGradient id="stroke" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="0.5" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#F472B6"/>
+    </linearGradient>
+    <linearGradient id="strokeSoft" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#67E8F9"/>
+      <stop offset="1" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="textGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#F4F7FF"/>
+      <stop offset="0.7" stop-color="#DDE6FF"/>
+      <stop offset="1" stop-color="#F5D0FE"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#6366F1" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#22D3EE" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <ellipse cx="1010" cy="250" rx="430" ry="380" fill="url(#glow1)"/>
+  <ellipse cx="760" cy="560" rx="420" ry="300" fill="url(#glow2)"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.035">
+    <path d="M0 160 H1280 M0 320 H1280 M0 480 H1280"/>
+    <path d="M320 0 V640 M640 0 V640 M960 0 V640 M1280 0 V640"/>
+  </g>
+
+  <!-- aurora curtain -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M760 600 C 850 430, 900 260, 1010 70" stroke="url(#stroke)" stroke-width="58" opacity="0.95"/>
+    <path d="M856 620 C 936 452, 992 268, 1110 108" stroke="url(#strokeSoft)" stroke-width="34" opacity="0.55"/>
+    <path d="M700 610 C 792 470, 848 300, 952 128" stroke="#FFFFFF" stroke-width="6" opacity="0.18"/>
+    <path d="M1010 70 C 1050 150, 1076 244, 1080 330" stroke="url(#strokeSoft)" stroke-width="20" opacity="0.28"/>
+  </g>
+  <circle cx="1010" cy="68" r="10" fill="#F0FDFF"/>
+
+  <!-- copy -->
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <text x="88" y="176" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+          font-size="19" letter-spacing="8" fill="#8FA3C8">AURORA MEDIA ENGINE</text>
+    <text x="84" y="306" font-size="118" font-weight="650" letter-spacing="-4" fill="url(#textGrad)">media,</text>
+    <text x="84" y="420" font-size="118" font-weight="650" letter-spacing="-4" fill="url(#textGrad)">illuminated.</text>
+    <text x="88" y="480" font-size="26" fill="#A9B8D6">A friendlier, faster FFmpeg distribution.</text>
+    <text x="88" y="516" font-size="26" fill="#A9B8D6">Quality-first presets. Real progress. Zero dependencies.</text>
+  </g>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17">
+    <rect x="88" y="552" width="132" height="40" rx="20" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <text x="154" y="578" text-anchor="middle" fill="#C7D4EC">10 presets</text>
+    <rect x="234" y="552" width="126" height="40" rx="20" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <text x="297" y="578" text-anchor="middle" fill="#C7D4EC">batch + JSON</text>
+    <rect x="374" y="552" width="150" height="40" rx="20" fill="#FFFFFF" fill-opacity="0.05" stroke="#FFFFFF" stroke-opacity="0.12"/>
+    <text x="449" y="578" text-anchor="middle" fill="#C7D4EC">powered by FFmpeg</text>
+  </g>
+</svg>

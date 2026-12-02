@@ -1,0 +1,72 @@
+#compdef aurora
+
+# zsh completion for aurora(1)
+# Install as _aurora in a directory on $fpath, then run compinit.
+
+_aurora() {
+  local -a commands presets
+  commands=(
+    'convert:transcode a file with a preset'
+    'probe:inspect a media file'
+    'presets:list quality presets'
+    'doctor:check the core, encoders and filters'
+    'batch:transcode many files, continue on error'
+    'version:show version and core path'
+    'lens:per-title encode optimisation (Aurora Lens)'
+    'help:show help'
+  )
+  presets=(archive audio audio-flac gif mobile remux social thumb web web-4k)
+
+  _arguments -C \
+    '--core[path to aurora-core/ffmpeg]:file:_files' \
+    '--probe[path to aurora-probe/ffprobe]:file:_files' \
+    '--json[machine-readable output]' \
+    '(-q --quiet)'{-q,--quiet}'[suppress non-error output]' \
+    '(-h --help)'{-h,--help}'[show help]' \
+    '--version[show version]' \
+    '1:command:->command' \
+    '*::argument:->args'
+
+  case $state in
+    command)
+      _describe -t commands 'aurora command' commands ;;
+    args)
+      case $words[1] in
+        convert)
+          _arguments \
+            '--preset[preset to use]:preset:($presets)' \
+            '(-p --preset)'{-p,--preset}'[preset to use]:preset:($presets)' \
+            '(-y --overwrite)'{-y,--overwrite}'[replace existing output]' \
+            '--explain[print the exact core command]' \
+            '--dry-run[validate without encoding]' \
+            '--ss[seek to timestamp]:seconds:' \
+            '--t[stop after seconds]:seconds:' \
+            '--scale[scale filter]:filter:' \
+            '--width[target width]:pixels:' \
+            '--fps[target frame rate]:rate:' \
+            '--target-size[two-pass target size]:size:' \
+            '--size[two-pass target size]:size:' \
+            '*--metadata[set metadata]:key=value:' \
+            '--extra[pass remaining args to the core]' \
+            '1:input file:_files' \
+            '2:output file:_files' ;;
+        probe)
+          _arguments '1:input file:_files' ;;
+        presets|doctor|version)
+          ;;
+        batch)
+          _arguments \
+            '(-o --out-dir)'{-o,--out-dir}'[output directory]:directory:_directories' \
+            '(-p --preset)'{-p,--preset}'[preset to use]:preset:($presets)' \
+            '(-j --jobs)'{-j,--jobs}'[parallel jobs]:number:' \
+            '(-y --overwrite)'{-y,--overwrite}'[replace existing outputs]' \
+            '*:input files:_files' ;;
+        lens)
+          _arguments '1:lens command:(probe doctor analyze compare)' '*:argument:_files' ;;
+        help)
+          _describe -t commands 'aurora command' commands ;;
+      esac ;;
+  esac
+}
+
+_aurora "$@"

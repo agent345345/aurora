@@ -1,0 +1,154 @@
+{
+  "tool": "aurora-lens",
+  "version": "0.1.0",
+  "product": "Aurora Lens",
+  "generated_at": "2026-12-02T21:15:43Z",
+  "engine": {
+    "path": "/home/agent/workspace/ffmpeg-rewrite/vendor/ffmpeg-7.0.2-amd64-static/ffmpeg",
+    "probe": "/home/agent/workspace/ffmpeg-rewrite/vendor/ffmpeg-7.0.2-amd64-static/ffprobe",
+    "measure": "/home/agent/workspace/ffmpeg-rewrite/vendor/ffmpeg-7.0.2-amd64-static/ffmpeg"
+  },
+  "source": {
+    "path": "demo/aurora-demo-source.mp4",
+    "duration": 8.0,
+    "size_bytes": 23228795,
+    "bitrate_kbps": 23228.795,
+    "width": 1280,
+    "height": 720,
+    "fps": 30.0,
+    "codec": "h264",
+    "pix_fmt": "yuv420p",
+    "audio_codec": "aac",
+    "audio_channels": 1,
+    "audio_rate": 48000,
+    "has_video": true,
+    "duration_hms": "0:08.00",
+    "filesize_human": "22.2 MiB"
+  },
+  "settings": {
+    "target_vmaf": 93.0,
+    "metric": "vmaf",
+    "samples": 2,
+    "sample_seconds": 1.0,
+    "measure_height": 480,
+    "trial_preset": "veryfast",
+    "final_preset": "slow",
+    "encoder": "libx264",
+    "no_downscale": false,
+    "resolutions": [
+      720,
+      480
+    ],
+    "crfs": [
+      22.0,
+      27.0,
+      32.0
+    ],
+    "jobs": 1
+  },
+  "points": [
+    {
+      "height": 480,
+      "crf": 22.0,
+      "bitrate_kbps": 963.11,
+      "quality": 96.04,
+      "p5": 94.8,
+      "frames": 60,
+      "encoded_bytes": 240777,
+      "segment_seconds": 2.0,
+      "bitrate_human": "963 kb/s"
+    },
+    {
+      "height": 480,
+      "crf": 27.0,
+      "bitrate_kbps": 438.4,
+      "quality": 91.93,
+      "p5": 89.64,
+      "frames": 60,
+      "encoded_bytes": 109599,
+      "segment_seconds": 2.0,
+      "bitrate_human": "438 kb/s"
+    },
+    {
+      "height": 480,
+      "crf": 32.0,
+      "bitrate_kbps": 272.55,
+      "quality": 82.36,
+      "p5": 79.35,
+      "frames": 60,
+      "encoded_bytes": 68138,
+      "segment_seconds": 2.0,
+      "bitrate_human": "273 kb/s"
+    },
+    {
+      "height": 720,
+      "crf": 22.0,
+      "bitrate_kbps": 4225.73,
+      "quality": 98.03,
+      "p5": 96.78,
+      "frames": 60,
+      "encoded_bytes": 1056432,
+      "segment_seconds": 2.0,
+      "bitrate_human": "4.23 Mb/s"
+    },
+    {
+      "height": 720,
+      "crf": 27.0,
+      "bitrate_kbps": 1565.55,
+      "quality": 95.83,
+      "p5": 94.7,
+      "frames": 60,
+      "encoded_bytes": 391388,
+      "segment_seconds": 2.0,
+      "bitrate_human": "1.57 Mb/s"
+    },
+    {
+      "height": 720,
+      "crf": 32.0,
+      "bitrate_kbps": 828.88,
+      "quality": 90.65,
+      "p5": 88.16,
+      "frames": 60,
+      "encoded_bytes": 207221,
+      "segment_seconds": 2.0,
+      "bitrate_human": "829 kb/s"
+    }
+  ],
+  "recommendation": {
+    "height": 480,
+    "crf": 25.7,
+    "estimated_bitrate_kbps": 538.4,
+    "estimated_quality": 93.0,
+    "meets_target": true,
+    "command": "aurora-core -i demo/aurora-demo-source.mp4 -vf scale=-2:480:flags=lanczos -c:v libx264 -preset slow -crf 25.7 -c:a aac -b:a 160k demo/aurora-demo-source.aurora.mp4"
+  },
+  "native_alternative": {
+    "height": 720,
+    "crf": 29.7,
+    "estimated_bitrate_kbps": 1106.3,
+    "estimated_quality": 93.0,
+    "meets_target": true,
+    "command": "aurora-core -i demo/aurora-demo-source.mp4 -c:v libx264 -preset slow -crf 29.7 -c:a aac -b:a 160k demo/aurora-demo-source.aurora.mp4"
+  },
+  "ladder": [
+    {
+      "height": 720,
+      "crf": 27.8,
+      "bitrate_kbps": 1414.5,
+      "quality": 95.0,
+      "target": 95.0,
+      "meets_target": true
+    },
+    {
+      "height": 480,
+      "crf": 26.9,
+      "bitrate_kbps": 444.6,
+      "quality": 92.0,
+      "target": 92.0,
+      "meets_target": true
+    }
+  ],
+  "elapsed_seconds": 33.1,
+  "workdir": "/tmp/aurora-lens-lw3yrj94",
+  "attribution": "Encoding and VMAF provided by FFmpeg (https://ffmpeg.org). Aurora Lens is an independent front-end."
+}

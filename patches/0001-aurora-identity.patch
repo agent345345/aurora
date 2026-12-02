@@ -1,0 +1,158 @@
+diff --git a/fftools/aurora.h b/fftools/aurora.h
+new file mode 100644
+index 0000000..ace7e29
+--- /dev/null
++++ b/fftools/aurora.h
+@@ -0,0 +1,14 @@
++/*
++ * Aurora Media Engine branding constants.
++ *
++ * This file is part of a rebranded distribution of FFmpeg. Aurora is
++ * powered by FFmpeg; upstream copyright and license notices are kept in
++ * NOTICE and the source tree. Do not remove FFmpeg attribution.
++ */
++#ifndef FFTOOLS_AURORA_H
++#define FFTOOLS_AURORA_H
++
++#define AURORA_VERSION "1.0.0"
++#define AURORA_PRODUCT "Aurora Media Engine"
++
++#endif /* FFTOOLS_AURORA_H */
+diff --git a/fftools/ffmpeg.c b/fftools/ffmpeg.c
+index 186b549..98091fe 100644
+--- a/fftools/ffmpeg.c
++++ b/fftools/ffmpeg.c
+@@ -86,7 +86,7 @@
+ #include "ffmpeg_utils.h"
+ #include "graph/graphprint.h"
+ 
+-const char program_name[] = "ffmpeg";
++const char program_name[] = "aurora-core";
+ const int program_birth_year = 2000;
+ 
+ FILE *vstats_file;
+@@ -1026,7 +1026,7 @@ int main(int argc, char **argv)
+ 
+     if (nb_output_files <= 0 && nb_input_files == 0) {
+         show_usage();
+-        av_log(NULL, AV_LOG_WARNING, "Use -h to get full help or, even better, run 'man %s'\n", program_name);
++        av_log(NULL, AV_LOG_WARNING, "Use -h to get full help or run 'aurora --help' for presets and a friendlier workflow\n");
+         ret = 1;
+         goto finish;
+     }
+diff --git a/fftools/ffmpeg_opt.c b/fftools/ffmpeg_opt.c
+index 2012b5a..0ed983a 100644
+--- a/fftools/ffmpeg_opt.c
++++ b/fftools/ffmpeg_opt.c
+@@ -28,6 +28,7 @@
+ #endif
+ 
+ #include "ffmpeg.h"
++#include "aurora.h"
+ #include "ffmpeg_sched.h"
+ #include "cmdutils.h"
+ #include "opt_common.h"
+@@ -1400,9 +1401,10 @@ void show_help_default(const char *opt, const char *arg)
+ 
+ void show_usage(void)
+ {
+-    av_log(NULL, AV_LOG_INFO, "Universal media converter\n");
++    av_log(NULL, AV_LOG_INFO, "%s - a faster, friendlier universal media converter\n", AURORA_PRODUCT);
+     av_log(NULL, AV_LOG_INFO, "usage: %s [options] [[infile options] -i infile]... {[outfile options] outfile}...\n", program_name);
+-    av_log(NULL, AV_LOG_INFO, "\n");
++    av_log(NULL, AV_LOG_INFO, "\nAurora extras: run 'aurora --help' for presets, batch encoding and safe defaults.\n");
++    av_log(NULL, AV_LOG_INFO, "Aurora is powered by FFmpeg; see NOTICE for attribution and license terms.\n\n");
+ }
+ 
+ enum OptGroup {
+diff --git a/fftools/ffplay.c b/fftools/ffplay.c
+index 0bb1d55..67e5398 100644
+--- a/fftools/ffplay.c
++++ b/fftools/ffplay.c
+@@ -63,7 +63,7 @@
+ #include "ffplay_renderer.h"
+ #include "opt_common.h"
+ 
+-const char program_name[] = "ffplay";
++const char program_name[] = "aurora-play";
+ const int program_birth_year = 2003;
+ 
+ #define MAX_QUEUE_SIZE (15 * 1024 * 1024)
+diff --git a/fftools/ffprobe.c b/fftools/ffprobe.c
+index 0f71c3e..22cff19 100644
+--- a/fftools/ffprobe.c
++++ b/fftools/ffprobe.c
+@@ -68,6 +68,7 @@
+ #include "libavfilter/version.h"
+ #include "textformat/avtextformat.h"
+ #include "cmdutils.h"
++#include "aurora.h"
+ #include "opt_common.h"
+ 
+ #include "libavutil/thread.h"
+@@ -91,7 +92,7 @@ typedef struct InputFile {
+     int       nb_streams;
+ } InputFile;
+ 
+-const char program_name[] = "ffprobe";
++const char program_name[] = "aurora-probe";
+ const int program_birth_year = 2007;
+ 
+ static int do_analyze_frames = 0;
+@@ -2989,9 +2990,9 @@ end:
+ 
+ static void show_usage(void)
+ {
+-    av_log(NULL, AV_LOG_INFO, "Simple multimedia streams analyzer\n");
++    av_log(NULL, AV_LOG_INFO, "%s Probe - multimedia streams analyzer\n", AURORA_PRODUCT);
+     av_log(NULL, AV_LOG_INFO, "usage: %s [OPTIONS] INPUT_FILE\n", program_name);
+-    av_log(NULL, AV_LOG_INFO, "\n");
++    av_log(NULL, AV_LOG_INFO, "\nAurora extras: run 'aurora probe --help' for a friendlier report.\n\n");
+ }
+ 
+ static void ffprobe_show_program_version(AVTextFormatContext *tfc)
+@@ -3001,7 +3002,9 @@ static void ffprobe_show_program_version(AVTextFormatContext *tfc)
+ 
+     avtext_print_section_header(tfc, NULL, SECTION_ID_PROGRAM_VERSION);
+     print_str("version", FFMPEG_VERSION);
+-    print_fmt("copyright", "Copyright (c) %d-%d the FFmpeg developers",
++    print_str("aurora_version", AURORA_VERSION);
++    print_str("product", AURORA_PRODUCT);
++    print_fmt("copyright", "Copyright (c) %d-%d the FFmpeg developers and Aurora contributors",
+               program_birth_year, CONFIG_THIS_YEAR);
+     print_str("compiler_ident", CC_IDENT);
+     print_str("configuration", FFMPEG_CONFIGURATION);
+@@ -3724,7 +3727,7 @@ int main(int argc, char **argv)
+              (!do_show_program_version && !do_show_library_versions && !do_show_pixel_formats))) {
+             show_usage();
+             av_log(NULL, AV_LOG_ERROR, "You have to specify one input file.\n");
+-            av_log(NULL, AV_LOG_ERROR, "Use -h to get full help or, even better, run 'man %s'.\n", program_name);
++            av_log(NULL, AV_LOG_ERROR, "Use -h to get full help or run 'aurora probe --help' for a friendlier report.\n");
+             ret = AVERROR(EINVAL);
+         } else if (input_filename) {
+             ret = probe_file(tctx, input_filename, print_input_filename);
+diff --git a/fftools/opt_common.c b/fftools/opt_common.c
+index 572cc56..dcbab83 100644
+--- a/fftools/opt_common.c
++++ b/fftools/opt_common.c
+@@ -23,6 +23,7 @@
+ #include <stdio.h>
+ 
+ #include "cmdutils.h"
++#include "aurora.h"
+ #include "fopen_utf8.h"
+ #include "opt_common.h"
+ 
+@@ -201,9 +202,10 @@ static void print_program_info(int flags, int level)
+ {
+     const char *indent = flags & INDENT? "  " : "";
+ 
+-    av_log(NULL, level, "%s version %s", program_name, FFMPEG_VERSION);
++    av_log(NULL, level, "%s version %s (%s; FFmpeg core %s)", program_name,
++           AURORA_VERSION, AURORA_PRODUCT, FFMPEG_VERSION);
+     if (flags & SHOW_COPYRIGHT)
+-        av_log(NULL, level, " Copyright (c) %d-%d the FFmpeg developers",
++        av_log(NULL, level, " Copyright (c) %d-%d the FFmpeg developers and Aurora contributors",
+                program_birth_year, CONFIG_THIS_YEAR);
+     av_log(NULL, level, "\n");
+     av_log(NULL, level, "%sbuilt with %s\n", indent, CC_IDENT);

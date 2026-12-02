@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Aurora">
+  <defs>
+    <linearGradient id="auroraStroke" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="0.52" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#F472B6"/>
+    </linearGradient>
+    <linearGradient id="auroraStrokeSoft" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#67E8F9"/>
+      <stop offset="1" stop-color="#C084FC"/>
+    </linearGradient>
+    <radialGradient id="tile" cx="0.3" cy="0.12" r="1.15">
+      <stop offset="0" stop-color="#182040"/>
+      <stop offset="1" stop-color="#070A12"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#tile)"/>
+  <rect x="1.5" y="1.5" width="509" height="509" rx="110.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="3"/>
+
+  <path d="M128 416 C 180 306, 210 192, 256 96 C 302 192, 332 306, 384 416"
+        fill="none" stroke="url(#auroraStroke)" stroke-width="52" stroke-linecap="round"/>
+  <path d="M184 360 C 222 340, 290 340, 328 360"
+        fill="none" stroke="url(#auroraStrokeSoft)" stroke-width="38" stroke-linecap="round" opacity="0.95"/>
+  <path d="M186 416 C 228 322, 250 220, 282 126"
+        fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" opacity="0.30"/>
+  <circle cx="256" cy="94" r="11" fill="#F0FDFF"/>
+</svg>

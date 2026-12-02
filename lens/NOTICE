@@ -1,0 +1,31 @@
+Aurora Lens
+===========
+
+Aurora Lens is an independent, MIT-licensed front-end for per-title encode
+optimization. It is part of the Aurora Media Engine project.
+
+It invokes FFmpeg as a subprocess for decoding, encoding and quality
+measurement. FFmpeg is a separate project and work:
+
+    FFmpeg — https://ffmpeg.org
+    Copyright (c) 2000-2026 the FFmpeg developers
+    Licensed under the GNU LGPL v2.1 or later, and optionally GPL v2 or later
+    depending on the build configuration. This distribution uses an FFmpeg
+    build that includes GPL components (libx264, libx265, libvmaf) and is
+    therefore distributed under the GPL.
+
+Aurora Lens does not modify or relicense FFmpeg. The FFmpeg binary shipped
+alongside Aurora (or referenced by AURORA_FFMPEG) retains its own license,
+copyright notices and `-version` output.
+
+Quality measurement uses the libvmaf filter. VMAF is developed by Netflix,
+Inc. and collaborators:
+
+    VMAF — https://github.com/Netflix/vmaf
+    Copyright (c) 2016-2026 Netflix, Inc.
+    Licensed under the BSD-2-Clause license; the VMAF model is subject to
+    additional patent terms described in the upstream repository.
+
+The Aurora name and the Aurora Lens implementation are original to this
+project. "FFmpeg" is a trademark of the FFmpeg project; no endorsement is
+implied.

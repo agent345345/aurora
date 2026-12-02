@@ -1,166 +1,183 @@
 # Aurora Media Engine
 
-**Media, without the friction.** A rebranded, quality-first FFmpeg distribution
-with a human command line, readable progress, safe presets, and a real
-drop-in escape hatch.
+**Media, illuminated.** Aurora is a rebranded, quality-first distribution of
+[FFmpeg](https://ffmpeg.org/) with a human-friendly command line: named presets
+instead of encoder-flag archaeology, real progress with an ETA, safe defaults,
+batch manifests and machine-readable output.
 
-Aurora keeps the engine that powers the world's video pipelines and fixes the
-parts people struggle with: flag archaeology, silent failures, unreadable
-progress, and "which encoder was I supposed to use?".
+The engine is FFmpeg. Aurora keeps its codec coverage, filters and drop-in flag
+compatibility, and adds a small `aurora` front-end for the 90% case. FFmpeg
+attribution and complete corresponding source are preserved — see
+[License and attribution](#license-and-attribution).
 
 ```console
 $ aurora convert holiday.mov holiday.mp4 --preset web
-  transcoding holiday.mov → holiday.mp4
-  preset      web
-  done  holiday.mp4  48.2 MB  in 12.4s, -63% vs input
-
-$ aurora probe holiday.mp4
-  holiday.mp4
-  container  QuickTime / MOV
-  duration   1:42
-  video      h264 High, 1920×1080, 30 fps, yuv420p
-  audio      aac, 48000 Hz, stereo
+aurora: holiday.mov -> holiday.mp4  [web] H.264/AAC 1080p MP4 for the web
+aurora: duration 3:41
+  42.7%  1:34 / 3:41  1.8x  ETA 0:02:03
+aurora: done in 2:03 -> holiday.mp4 (48.2 MiB)
 ```
 
 ## Why Aurora?
 
-| Task | Raw FFmpeg | Aurora |
+| | stock FFmpeg | Aurora |
 |---|---|---|
-| Web-ready MP4 | 8 flags + a preset guess | `aurora convert in.mov out.mp4 --preset web` |
-| Hit a file-size limit | two-pass bitrate maths | `aurora compress in.mov out.mp4 --size 25MB` |
-| Readable file summary | `ffprobe -show_streams -of json` | `aurora probe in.mov` |
-| Progress you can read | `-progress pipe:1` parsing | built in, with percentage and ETA |
-| Fix a wrong container | cryptic muxer error | explainer + suggested preset |
-| Process a folder | a shell loop | `aurora batch 'raw/*.mov' -p mobile -o web -j 4` |
-| Find out why it broke | read 40 lines of logs | actionable error hints |
-| See the real command | — | `aurora plan in.mov out.mp4 --preset web` |
-| Use a flag we don't wrap | — | `aurora run -i in.mov -c:v libx264 out.mp4` |
-
-Aurora is a distribution, not a walled garden. The complete FFmpeg CLI is still
-one command away, and every high-level command can print the exact engine
-invocation it would run.
+| Typical command | a dozen codec flags to remember | `aurora convert in.mkv out.mp4 -p web` |
+| Progress | frame/time/bitrate log lines | percentage, ETA, speed |
+| Overwriting | silently replaces | refuses without `--overwrite` |
+| Missing encoder | cryptic failure or wrong format | detects capability, falls back, says so |
+| Errors | multi-page logs | one actionable line plus a hint |
+| Automation | scrape stderr | `--json`, `--quiet`, `--dry-run`, `--explain` |
+| Full control | yes | still yes: `--extra`, `--explain`, direct engine access |
 
 ## Install
 
-Download the release tarball and verify it:
+Download the release tarball and extract it:
 
 ```sh
-curl -LO https://github.com/agent345345/aurora/releases/download/v1.0.0/aurora-1.0.0-linux-x86_64.tar.gz
-echo "41ae2a8c260ec881c77755bb769892d1b9b66239c8fbfd19dcda99ce9f14b660  aurora-1.0.0-linux-x86_64.tar.gz" | sha256sum -c -
-tar xf aurora-1.0.0-linux-x86_64.tar.gz
-cd aurora-1.0.0
-sh install.sh                 # installs into ~/.local
-# or: PREFIX=/usr/local sudo ./install.sh
+tar xf aurora-1.1.0-linux-x86_64.tar.gz
+cd aurora-1.1.0
+sudo ./install.sh               # /usr/local
+# or, without root: ./install.sh --prefix "$HOME/.local"
 aurora doctor
 ```
 
-Working from a source checkout instead? `sh install.sh` downloads a
-full-featured FFmpeg engine once if `lib/aurora/aurora-core` is absent; set
-`AURORA_ENGINE=/path/to/ffmpeg` to use your own build.
+The release bundles the default engine and a VMAF companion:
 
-The tarball is self-contained: the CLI, a full-featured media engine, and a
-branded probe. No Python packages, no shared-library hunting, no network.
+- **`aurora-core`** — the default release engine: a full-codec Aurora/FFmpeg
+  build (H.264/H.265/VP9/AV1/Opus/MP3 and the usual filter set). This is what
+  `web`, `web-4k`, `mobile` and `social` use.
+- **`aurora-measure`** — an optional VMAF-capable companion used by Aurora
+  Lens for quality measurement when the default engine has no `libvmaf`.
 
-Requirements: Linux x86-64 and Python 3.9+ (standard library only).
+Engine builds that link codecs dynamically ship a `lib/` directory. Keep it
+next to the binaries; `install.sh` installs it under `$PREFIX/bin/lib`.
+
+The engines are GPL v2-or-later builds; this distribution is provided under
+GPLv3. Point the CLI at any other FFmpeg build with:
+
+```sh
+AURORA_CORE=/usr/bin/ffmpeg AURORA_PROBE=/usr/bin/ffprobe \
+  aurora convert in.mkv out.mp4 -p web
+```
 
 ## Commands
 
-| Command | What it does |
+| command | purpose |
 |---|---|
-| `probe` | readable stream/container summary, `--json` for machines |
-| `convert` | transcode with a preset, or explicit codecs |
-| `smart` | remux when the source is already efficient, otherwise encode |
-| `compress` | two-pass encode to a target file size |
-| `gif` | palette-optimised GIF from any video |
-| `thumb` | evenly spaced or scene-detected thumbnails |
-| `batch` | parallel glob processing with resume |
-| `cut` | trim frame-accurately, or stream-copy for speed |
-| `audio` | extract or convert the audio track |
-| `frame` | extract one frame as an image |
-| `speed` | change playback speed, audio pitch-corrected |
-| `join` | concatenate clips in order |
-| `plan` | print the exact engine command, with `--explain` |
-| `doctor` | check engine, encoders, filters, and workspace |
-| `presets` | list presets and whether this engine supports them |
-| `run` | pass arguments straight to the engine |
-| `version` | CLI, engine, and attribution |
+| `aurora convert IN [OUT] -p PRESET` | transcode with a quality preset |
+| `aurora probe IN [--json]` | human or JSON media summary |
+| `aurora presets` | list presets and their settings |
+| `aurora doctor [--json]` | check engines, encoders, filters, hardware |
+| `aurora batch GLOB... -o DIR [-j N]` | parallel batch with a JSON manifest |
+| `aurora lens ...` | per-title encode optimisation via Aurora Lens |
+| `aurora version` | CLI and engine versions |
 
-## Examples
+Useful flags: `--explain` (print the exact engine command), `--dry-run`,
+`--overwrite`, `--ss`, `--t`, `--scale`, `--width`, `--fps`,
+`--target-size SIZE`, `--metadata KEY=VALUE`, `--extra ...`, `--quiet`,
+`--json`.
+
+`convert --target-size 300KB` runs a two-pass encode and retries once if the
+result overshoots, so upload limits and attachment caps are predictable.
+
+### Presets
+
+| preset | output | summary |
+|---|---|---|
+| `web` | `.mp4` | H.264/AAC, 1080p cap, CRF 20, faststart |
+| `web-4k` | `.mp4` | H.264/AAC, 4K cap, CRF 22, faststart |
+| `mobile` | `.mp4` | H.264/AAC, 720p cap, CRF 24, 96k audio |
+| `social` | `.mp4` | 1080x1920 9:16, H.264/AAC |
+| `archive` | `.mkv` | lossless FFV1 video + FLAC audio |
+| `audio` | `.opus` | Opus 128k (falls back to AAC/M4A when needed) |
+| `audio-flac` | `.flac` | lossless audio |
+| `gif` | `.gif` | palette-generated high-quality GIF |
+| `thumb` | `.jpg` | single frame at 1s, 1280px wide |
+| `remux` | `.mkv` | stream copy, no re-encode |
+
+Run `aurora presets` for the machine-readable list, or `aurora doctor` to see
+which encoders the installed engine actually provides. If a preferred encoder
+is missing, Aurora selects an available one and prints an honest note.
+
+### Automation
 
 ```sh
-# Quality-first web master
-aurora convert master.mov site.mp4 --preset web-hq
-
-# Fit under a 25 MB upload limit
-aurora compress talk.mkv talk-small.mp4 --size 25MB
-
-# Silent 6-second loop
-aurora gif demo.mp4 loop.gif --width 640 --fps 15
-
-# Contact sheet from a long recording
-aurora thumb lecture.mp4 -n 12 -o sheet
-
-# Normalise a folder in parallel, skipping finished files
-aurora batch 'raw/*.mov' -p social -o out -j 4 --resume
-
-# Inspect before committing to a long encode
-aurora plan master.mov final.mp4 --preset hevc --explain
-
-# Anything Aurora does not wrap
-aurora run -i in.mkv -map 0:v -c:v copy -map 0:a -c:a libopus out.webm
+aurora convert in.mov out.mp4 -p web --json
+# {"event":"progress","media_s":1.2,"percent":24.0,"speed":1.8,"eta_s":2.7}
+# {"event":"done","output":"out.mp4","bytes":1234567,"elapsed_s":3.1}
 ```
 
-## Presets
+Exit codes: `0` success, `1` runtime failure, `2` usage error, `130`
+interrupted. Batch mode writes `aurora-manifest.json` next to the outputs.
 
-`web`, `web-hq`, `hevc`, `webm`, `mobile`, `social`, `archive`, `audio`.
+### Aurora Lens
 
-Presets are quality-first and explicit. Aurora checks the engine for the
-required encoders and tells you when one is unavailable; it refuses impossible
-codec/container combinations (for example H.264 into WebM) with a fix instead
-of FFmpeg's "could not write header" error.
-
-## Engine and attribution
-
-Aurora is an independent front-end and distribution. The media engine is
-**FFmpeg**, the work of the FFmpeg developers, licensed under the GPL. Aurora is
-not affiliated with or endorsed by the FFmpeg project.
-
-This release bundles:
-
-- `aurora-core` — FFmpeg 7.0.2 static (GPLv3), rebranded program identity;
-- `aurora-probe` — a probe built from the FFmpeg 9.1.git fork with the Aurora
-  branding patch.
-
-See `NOTICE` for full attribution and `SOURCE.md` for the corresponding-source
-offer. The repository includes `patches/0001-aurora-rebrand.patch` and a build
-script so the engine can be rebuilt from FFmpeg source.
-
-## Build the engine yourself
+`aurora lens` hands a clip to **Aurora Lens**, the per-title optimiser: it
+measures the source and searches encoder settings for the best quality at a
+chosen size or quality target, instead of using one fixed recipe for every
+title. The release bundles `aurora-lens`; if it lives elsewhere, point
+`AURORA_LENS` at it. When the default engine has no `libvmaf`, Lens measures
+with the bundled `aurora-measure` companion and encodes with your chosen engine.
 
 ```sh
-git clone https://git.ffmpeg.org/ffmpeg.git
-cd ffmpeg
-git checkout <commit shown in SOURCE.md>
-git apply /path/to/patches/0001-aurora-rebrand.patch
-./configure --disable-doc --enable-gpl --enable-version3 \
+aurora lens analyze in.mp4
+aurora lens compare in.mp4 --preset web
+aurora lens --help
+```
+
+## Build the source engine
+
+The default `aurora-core` is a rebranded FFmpeg 9.1.git build (`c8df5bb`) with
+x86 SIMD and external codecs enabled. The identity patch in `patches/` changes
+only program names and banner/usage text:
+
+```sh
+git clone https://github.com/FFmpeg/FFmpeg.git
+cd FFmpeg && git checkout c8df5bb
+git apply ../patches/0001-aurora-identity.patch
+./configure --disable-doc --disable-debug --enable-gpl \
             --enable-libx264 --enable-libx265 --enable-libvpx \
-            --enable-libopus --enable-libmp3lame --enable-libaom
-make -j"$(nproc)"
+            --enable-libopus --enable-libmp3lame --enable-libaom \
+            --enable-libdav1d --enable-zlib \
+            --enable-ffmpeg --enable-ffprobe \
+            --extra-ldflags="-Wl,-rpath,'\$ORIGIN/lib'"
+make -j"$(nproc)" ffmpeg ffprobe
+cp ffmpeg aurora-core
+cp ffprobe aurora-probe
 ```
 
-Copy `ffmpeg` to `lib/aurora/aurora-core` next to the CLI, or set
-`AURORA_ENGINE=/path/to/ffmpeg`.
+Ship the required codec libraries beside the binaries in `lib/`; the engine
+bundle's `BUILD.md` lists the exact set. `aurora-measure` is a VMAF-capable
+build that Aurora Lens uses when the default engine has no `libvmaf`.
 
-## Test
+## Tests
 
 ```sh
-python3 -m unittest discover -s tests -v
+bash tests/cli-contract.sh --cli ./aurora --engine ./aurora-core --probe ./aurora-probe
+bash tests/e2e.sh --engine ./aurora-core --probe ./aurora-probe
+python3 tests/verify_release.py --release dist/aurora-1.1.0-linux-x86_64.tar.gz
 ```
 
-The suite generates its own fixtures with the engine's `lavfi` sources, so it
-needs no sample media and no network.
+The test suite covers branding and attribution, encode/decode round-trips,
+filters, GIF and thumbnail paths, JSON output, no-clobber behaviour, batch
+collisions, unicode paths, error codes and release-asset consistency.
 
-## License
+## License and attribution
 
-The Aurora CLI is GPL-3.0-or-later. The bundled engine and probe are GPLv3,
-inherited from FFmpeg. See `LICENSE`, `NOTICE`, and `SOURCE.md`.
+Aurora is a distribution of FFmpeg, not a replacement or a fork of its codec
+stack. FFmpeg is a trademark of the FFmpeg project; Aurora is not affiliated
+with or endorsed by it.
+
+- The bundled engines are built from FFmpeg with GPL components. FFmpeg is
+  licensed under the **GPL v2 or later** when those components are enabled;
+  this distribution is provided under **GPLv3** (see [`LICENSE`](LICENSE),
+  [`COPYING.GPLv2`](COPYING.GPLv2)). Complete corresponding source is
+  available from [ffmpeg.org](https://ffmpeg.org/download.html) and from the
+  Aurora repository and release assets.
+- The `aurora` front-end is distributed under **GPL-3.0-or-later**. Aurora
+  Lens is an independent **MIT**-licensed component.
+- See [`NOTICE`](NOTICE) for the full attribution, source offer and upstream
+  credits.
+
+**Media, illuminated.**

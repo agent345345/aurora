@@ -1,44 +1,28 @@
-Aurora Media Engine — attribution and trademarks
-================================================
+Aurora Media Engine
+===================
 
-Aurora is an independent distribution and command-line front-end built on
-FFmpeg. Aurora is not affiliated with, sponsored by, or endorsed by the FFmpeg
-project or its developers.
+Copyright (c) 2026 Aurora Media Engine contributors.
 
-FFmpeg
-------
-This product includes software from the FFmpeg project:
+Aurora Media Engine is an independent, rebranded distribution and user
+experience layer built on top of FFmpeg. It is not affiliated with or
+endorsed by the FFmpeg project.
+
+This distribution includes software from the FFmpeg project:
   https://ffmpeg.org/
+  Copyright (c) 2000-2026 the FFmpeg developers
+  Licensed under the GNU Lesser General Public License (LGPL) v2.1 or
+  later, and optionally the GNU General Public License (GPL) v2 or later
+  when GPL-only components are enabled.
 
-Copyright (c) 2000-2026 the FFmpeg developers.
-FFmpeg is free software licensed under the GNU General Public License,
-version 3 (GPLv3). A copy of the license is in LICENSE.
+FFmpeg itself is licensed under the GNU Lesser General Public License
+(LGPL) v2.1 or later. Builds that enable GPL-only components (for example
+x264/x265) are licensed under the GNU General Public License (GPL) v2 or
+later. This distribution is provided under GPLv3; see LICENSE,
+COPYING.GPLv2 and COPYING.LGPLv2.1. Corresponding source is available at
+https://github.com/FFmpeg/FFmpeg and
+https://github.com/agent345345/aurora; Aurora-specific patches are
+published alongside this notice.
 
-Bundled binaries in this release:
-  aurora-core   FFmpeg 7.0.2 static build (GPLv3)
-                Upstream static build: https://johnvansickle.com/ffmpeg/
-                Modification: program identity changed to "aurora"
-                (see patches/0001-aurora-rebrand.patch)
-  aurora-probe  FFmpeg 9.1.git (commit c8df5bb, 2026-12-02) with the
-                Aurora branding patch (GPLv3)
-
-Corresponding source and build instructions are described in SOURCE.md.
-
-Aurora CLI and branding
------------------------
-The Aurora command-line front-end, documentation, and branding are
-Copyright (c) 2026 Aurora contributors, licensed GPL-3.0-or-later.
-
-Third-party libraries
----------------------
-The bundled FFmpeg static binary includes third-party libraries enabled by its
-build (including x264, x265, libvpx, libaom, libdav1d, lame, opus, and others).
-Those components remain under their respective licenses; their copyright
-notices are preserved in the FFmpeg source distribution and in the upstream
-static-build documentation.
-
-Trademarks
-----------
-"FFmpeg" is a trademark of the FFmpeg project. "Aurora" is used by this
-independent distribution to identify the product layer. All other trademarks
-are the property of their respective owners.
+Aurora's own CLI is licensed under GPL-3.0-or-later. Aurora Lens is an
+independent MIT-licensed component. "FFmpeg" is a trademark of the FFmpeg project.
+"Aurora Media Engine" is an independent product name.

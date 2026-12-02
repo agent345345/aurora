@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320" viewBox="0 0 960 320" role="img" aria-label="Aurora Media Engine">
+  <defs>
+    <linearGradient id="auroraStroke" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#22D3EE"/>
+      <stop offset="0.52" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#F472B6"/>
+    </linearGradient>
+    <linearGradient id="auroraStrokeSoft" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#67E8F9"/>
+      <stop offset="1" stop-color="#C084FC"/>
+    </linearGradient>
+    <radialGradient id="tile" cx="0.3" cy="0.15" r="1.1">
+      <stop offset="0" stop-color="#151C33"/>
+      <stop offset="1" stop-color="#080B14"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="24" y="40" width="240" height="240" rx="60" fill="url(#tile)"/>
+  <rect x="24.75" y="40.75" width="238.5" height="238.5" rx="59.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1.5"/>
+
+  <path d="M76 236 C 106 176, 122 116, 144 80 C 166 116, 182 176, 212 236"
+        fill="none" stroke="url(#auroraStroke)" stroke-width="24" stroke-linecap="round"/>
+  <path d="M98 208 C 120 195, 168 195, 190 208"
+        fill="none" stroke="url(#auroraStrokeSoft)" stroke-width="17" stroke-linecap="round" opacity="0.92"/>
+  <path d="M104 236 C 132 186, 148 134, 164 96"
+        fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" opacity="0.35"/>
+  <circle cx="144" cy="78" r="5.5" fill="#F0FDFF"/>
+
+  <text x="304" y="176"
+        font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif"
+        font-size="132" font-weight="650" letter-spacing="-3" fill="#F4F7FF">aurora</text>
+  <text x="309" y="222"
+        font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+        font-size="21" letter-spacing="9" fill="#8FA3C8">MEDIA ENGINE</text>
+</svg>

@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aurora Media Engine — media, illuminated.</title>
+<meta name="description" content="Aurora is a friendly, quality-first command line built on FFmpeg. Presets, real progress, batch mode, and JSON output — without the incantations.">
+<meta name="theme-color" content="#070B14">
+<meta property="og:title" content="Aurora Media Engine — media, illuminated.">
+<meta property="og:description" content="FFmpeg power, without the incantations.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='116' fill='%23070B14'/%3E%3Ccircle cx='256' cy='256' r='150' fill='none' stroke='%2359C2FF' stroke-width='28' stroke-linecap='round' stroke-dasharray='668 286' transform='rotate(-46 256 256)'/%3E%3Cpath d='M228 191c0-11 9-16 19-10l104 64c10 6 10 16 0 22l-104 64c-10 6-19 1-19-10V191Z' fill='%2358F5C3'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --void: #070B14;
+    --midnight: #0E1526;
+    --panel: #0B1220;
+    --line: #1E2D46;
+    --ice: #E8F0FF;
+    --mist: #8FA3BF;
+    --dim: #6E819C;
+    --green: #58F5C3;
+    --sky: #59C2FF;
+    --violet: #9D7BFF;
+    --rose: #FF7AC8;
+    --grad: linear-gradient(100deg, #58F5C3 0%, #59C2FF 36%, #9D7BFF 70%, #FF7AC8 100%);
+    --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+    --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --max: 1120px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--void);
+    color: var(--ice);
+    font-family: var(--sans);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--sky); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
+  .kicker {
+    font-size: 12px; font-weight: 700; letter-spacing: .18em;
+    text-transform: uppercase; color: var(--mist);
+  }
+  .grad-text {
+    background: var(--grad);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  header {
+    position: sticky; top: 0; z-index: 20;
+    background: rgba(7, 11, 20, .78);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid rgba(30, 45, 70, .6);
+  }
+  .nav { display: flex; align-items: center; gap: 26px; height: 68px; }
+  .brand { display: flex; align-items: center; gap: 11px; color: var(--ice); font-weight: 750; letter-spacing: -.02em; font-size: 18px; }
+  .brand svg { width: 28px; height: 28px; }
+  .nav-links { display: flex; gap: 24px; margin-left: auto; font-size: 14px; color: var(--mist); }
+  .nav-links a { color: var(--mist); }
+  .nav-links a:hover { color: var(--ice); text-decoration: none; }
+  .nav-cta {
+    margin-left: 8px; padding: 8px 14px; border: 1px solid var(--line);
+    border-radius: 8px; color: var(--ice) !important; font-size: 13px;
+  }
+  .nav-cta:hover { border-color: var(--sky); text-decoration: none; }
+
+  .hero { position: relative; overflow: hidden; padding: 88px 0 70px; }
+  .hero::before {
+    content: ""; position: absolute; inset: -20% -10% auto 35%;
+    height: 720px; pointer-events: none;
+    background:
+      radial-gradient(closest-side at 55% 35%, rgba(89,194,255,.20), transparent 70%),
+      radial-gradient(closest-side at 78% 62%, rgba(157,123,255,.14), transparent 70%),
+      radial-gradient(closest-side at 35% 75%, rgba(88,245,195,.10), transparent 70%);
+    filter: blur(20px);
+  }
+  .hero-grid { position: relative; display: grid; grid-template-columns: 1.02fr .98fr; gap: 54px; align-items: center; }
+  .hero h1 {
+    margin: 18px 0 18px; font-size: clamp(40px, 5.4vw, 66px);
+    line-height: 1.04; letter-spacing: -.035em; font-weight: 800;
+  }
+  .hero p.lede { margin: 0 0 28px; color: var(--mist); font-size: 18px; max-width: 34em; }
+  .btns { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 9px;
+    padding: 11px 18px; border-radius: 10px; font-weight: 650; font-size: 14px;
+    border: 1px solid transparent;
+  }
+  .btn-primary { background: var(--ice); color: #071018; }
+  .btn-primary:hover { background: #fff; text-decoration: none; }
+  .btn-ghost { border-color: var(--line); color: var(--ice); }
+  .btn-ghost:hover { border-color: var(--sky); text-decoration: none; }
+  .install {
+    display: flex; align-items: center; gap: 12px; margin-top: 26px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 11px 13px; font-family: var(--mono); font-size: 13px; color: var(--mist);
+    max-width: 560px;
+  }
+  .install .prompt { color: var(--green); }
+  .install code { color: var(--ice); white-space: nowrap; overflow: auto; }
+  .install button {
+    margin-left: auto; background: transparent; border: 1px solid var(--line);
+    color: var(--mist); border-radius: 6px; padding: 4px 8px; cursor: pointer;
+    font-family: var(--sans); font-size: 11px;
+  }
+  .install button:hover { color: var(--ice); border-color: var(--sky); }
+
+  .terminal {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+    box-shadow: 0 30px 80px rgba(0,0,0,.45);
+    overflow: hidden;
+  }
+  .term-bar { display: flex; align-items: center; gap: 7px; padding: 12px 15px; background: #0E1727; border-bottom: 1px solid var(--line); }
+  .dot { width: 9px; height: 9px; border-radius: 99px; }
+  .term-title { margin-left: 8px; color: var(--dim); font-family: var(--mono); font-size: 11px; }
+  .term-body { padding: 20px 20px 22px; font-family: var(--mono); font-size: 12.5px; line-height: 1.75; color: var(--mist); overflow-x: auto; }
+  .term-body .cmd { color: var(--ice); }
+  .term-body .p { color: var(--green); }
+  .term-body .ok { color: var(--green); }
+  .term-body .acc { color: var(--violet); }
+  .term-body .bar { display: inline-block; width: 210px; height: 7px; border-radius: 99px; background: #1B2940; vertical-align: middle; overflow: hidden; }
+  .term-body .bar i { display: block; width: 92%; height: 100%; background: var(--grad); }
+  .term-body .done { color: var(--ice); }
+
+  .strip { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: rgba(14,21,38,.45); }
+  .strip-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; padding: 22px 0; }
+  .stat b { display: block; font-size: 20px; letter-spacing: -.02em; color: var(--ice); }
+  .stat span { color: var(--dim); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+
+  section { padding: 78px 0; }
+  .section-head { max-width: 720px; margin-bottom: 36px; }
+  .section-head h2 { margin: 10px 0 12px; font-size: clamp(28px, 3.6vw, 42px); line-height: 1.12; letter-spacing: -.03em; }
+  .section-head p { margin: 0; color: var(--mist); font-size: 16.5px; }
+
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .card {
+    background: linear-gradient(180deg, rgba(14,21,38,.9), rgba(11,18,32,.9));
+    border: 1px solid var(--line); border-radius: 14px; padding: 22px;
+  }
+  .card .icon {
+    width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center;
+    background: rgba(89,194,255,.1); border: 1px solid rgba(89,194,255,.25);
+    margin-bottom: 14px; color: var(--sky);
+  }
+  .card h3 { margin: 0 0 8px; font-size: 16px; letter-spacing: -.01em; }
+  .card p { margin: 0; color: var(--mist); font-size: 14px; }
+
+  .table-wrap { border: 1px solid var(--line); border-radius: 14px; overflow: auto; background: var(--panel); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 13px 18px; border-bottom: 1px solid rgba(30,45,70,.65); vertical-align: top; }
+  th { color: var(--dim); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; background: rgba(14,21,38,.7); }
+  tr:last-child td { border-bottom: 0; }
+  td code { font-family: var(--mono); font-size: 12.5px; color: var(--green); }
+  .muted { color: var(--mist); }
+
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 34px; align-items: center; }
+  .code-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; overflow-x: auto; }
+  .code-card pre { margin: 0; font-family: var(--mono); font-size: 12.5px; line-height: 1.8; color: var(--mist); }
+  .code-card .c { color: var(--dim); }
+  .code-card .g { color: var(--green); }
+  .code-card .v { color: var(--violet); }
+  .checklist { list-style: none; padding: 0; margin: 20px 0 0; }
+  .checklist li { position: relative; padding-left: 26px; margin: 10px 0; color: var(--mist); }
+  .checklist li::before { content: "✓"; position: absolute; left: 0; color: var(--green); font-weight: 700; }
+
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .step { border: 1px solid var(--line); border-radius: 14px; padding: 22px; background: rgba(14,21,38,.35); }
+  .step .n { font-family: var(--mono); color: var(--sky); font-size: 12px; }
+  .step h3 { margin: 8px 0 6px; font-size: 16px; }
+  .step p { margin: 0; color: var(--mist); font-size: 14px; }
+  .step code { font-family: var(--mono); font-size: 12.5px; color: var(--ice); background: var(--panel); border: 1px solid var(--line); padding: 2px 6px; border-radius: 5px; }
+
+  .note {
+    border-left: 2px solid var(--violet); padding: 2px 0 2px 18px;
+    color: var(--mist); font-size: 14.5px; max-width: 760px;
+  }
+
+  footer { border-top: 1px solid var(--line); padding: 40px 0 54px; color: var(--dim); font-size: 13px; }
+  .foot { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; justify-content: space-between; }
+  .foot-links { display: flex; gap: 18px; flex-wrap: wrap; }
+  .foot a { color: var(--mist); }
+
+  @media (max-width: 920px) {
+    .hero-grid, .split { grid-template-columns: 1fr; }
+    .cards { grid-template-columns: 1fr 1fr; }
+    .nav-links { display: none; }
+    .hero { padding-top: 56px; }
+  }
+  @media (max-width: 620px) {
+    .cards, .strip-grid, .steps { grid-template-columns: 1fr; }
+    section { padding: 56px 0; }
+    .install code { white-space: normal; word-break: break-word; }
+    .terminal { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="#top" aria-label="Aurora home">
+      <svg viewBox="0 0 512 512" aria-hidden="true">
+        <defs>
+          <linearGradient id="ng" x1="0" y1="1" x2="1" y2="0">
+            <stop offset="0" stop-color="#58F5C3"/><stop offset=".38" stop-color="#59C2FF"/>
+            <stop offset=".72" stop-color="#9D7BFF"/><stop offset="1" stop-color="#FF7AC8"/>
+          </linearGradient>
+        </defs>
+        <circle cx="256" cy="256" r="168" fill="none" stroke="url(#ng)" stroke-width="30" stroke-linecap="round" stroke-dasharray="742 314" transform="rotate(-46 256 256)"/>
+        <path d="M222 179c0-13 11-19 23-12l124 76c12 7 12 19 0 26l-124 76c-12 7-23 1-23-12V179Z" fill="url(#ng)"/>
+      </svg>
+      aurora
+    </a>
+    <nav class="nav-links" aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#presets">Presets</a>
+      <a href="#start">Quick start</a>
+      <a href="#build">Under the hood</a>
+      <a class="nav-cta" href="https://github.com/agent345345/aurora">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <div class="kicker">Open source · FFmpeg inside</div>
+        <h1>FFmpeg power,<br><span class="grad-text">without the incantations.</span></h1>
+        <p class="lede">
+          Aurora turns the twelve-flag conversion you copied from a forum into one
+          command that produces a file that plays everywhere. Quality-first presets,
+          real progress, batch mode, and JSON — with every FFmpeg flag still within reach.
+        </p>
+        <div class="btns">
+          <a class="btn btn-primary" href="#start">Get started</a>
+          <a class="btn btn-ghost" href="https://github.com/agent345345/aurora">View on GitHub ↗</a>
+        </div>
+        <div class="install">
+          <span class="prompt">$</span>
+          <code id="install-cmd">aurora convert input.mov output.mp4 --preset web</code>
+          <button type="button" data-copy="install-cmd">copy</button>
+        </div>
+      </div>
+
+      <div class="terminal" aria-label="Terminal example">
+        <div class="term-bar">
+          <span class="dot" style="background:#FF7AC8"></span>
+          <span class="dot" style="background:#9D7BFF"></span>
+          <span class="dot" style="background:#58F5C3"></span>
+          <span class="term-title">aurora — media, illuminated</span>
+        </div>
+        <div class="term-body">
+          <div><span class="p">$</span> <span class="cmd">aurora doctor</span></div>
+          <div>&nbsp;&nbsp;aurora-core&nbsp;&nbsp;&nbsp;<span class="cmd">FFmpeg 7.0.2</span>&nbsp;&nbsp;<span class="ok">ok</span></div>
+          <div>&nbsp;&nbsp;encoders&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="cmd">libx264 · aac · libopus · ffv1 · flac</span></div>
+          <div>&nbsp;&nbsp;acceleration&nbsp;<span class="cmd">vaapi · vdpau</span></div>
+          <div style="height:12px"></div>
+          <div><span class="p">$</span> <span class="cmd">aurora convert interview.mov interview.mp4</span> <span class="acc">--preset web</span></div>
+          <div>&nbsp;&nbsp;<span style="color:#6E819C">interview.mov&nbsp;&nbsp; 1920×1080&nbsp;&nbsp; 29.97 fps&nbsp;&nbsp; h264</span></div>
+          <div>&nbsp;&nbsp;<span style="color:#6E819C">preset web&nbsp;&nbsp;&nbsp;&nbsp; H.264 CRF 20 · AAC 128k · faststart</span></div>
+          <div>&nbsp;&nbsp;<span class="bar"><i></i></span> <span class="cmd">92%</span>&nbsp; <span style="color:#6E819C">00:41 left</span></div>
+          <div style="height:12px"></div>
+          <div><span class="ok">✓</span> <span class="done">interview.mp4</span>&nbsp; <span style="color:#6E819C">38.2 MB&nbsp; ready for the web</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="strip">
+    <div class="wrap strip-grid">
+      <div class="stat"><b>10</b><span>quality presets</span></div>
+      <div class="stat"><b>0</b><span>Python dependencies</span></div>
+      <div class="stat"><b>1</b><span>command to ship</span></div>
+      <div class="stat"><b>100%</b><span>FFmpeg underneath</span></div>
+    </div>
+  </div>
+
+  <section id="features">
+    <div class="wrap">
+      <div class="section-head">
+        <div class="kicker">The interface</div>
+        <h2>A better front door, not a different house.</h2>
+        <p>
+          Aurora keeps the engine that has earned its place in every studio and
+          stream, and fixes the part you actually touch: the command line.
+        </p>
+      </div>
+
+      <div class="cards">
+        <article class="card">
+          <div class="icon" aria-hidden="true">◎</div>
+          <h3>Presets that know the target</h3>
+          <p>Web, 4K, mobile, social, archive, audio, GIF, thumbnail, remux. Each one chooses the codec, pixel format, bitrate, and container flags that actually work there.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true">▰</div>
+          <h3>Real progress, not log soup</h3>
+          <p>One live line with media time, percentage, encode speed, and ETA. Piped output switches to 10% steps; <code>--json</code> gives you structured events.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true">⌘</div>
+          <h3>--explain everything</h3>
+          <p>Every preset can print the exact FFmpeg command it will run. Learn the engine while you use the shortcut. <code>--dry-run</code> validates without encoding.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true">⧉</div>
+          <h3>Batch without shell glue</h3>
+          <p>Glob inputs, run N in parallel, continue after failures, and get a manifest with per-file status, bytes, and errors. No <code>for</code> loop, no lost files.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true">✚</div>
+          <h3>Errors in plain language</h3>
+          <p>Missing encoder, corrupt input, odd dimensions, disk full: Aurora names the problem and suggests the fix. Unmatched errors are shown verbatim, never swallowed.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true">↯</div>
+          <h3>Honest by design</h3>
+          <p>No fake speed claims, no cloud upload, no hidden re-encode. The engine banner names both Aurora and FFmpeg. The source and licence notices ship with every binary.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="presets" style="padding-top:0">
+    <div class="wrap">
+      <div class="section-head">
+        <div class="kicker">Presets</div>
+        <h2>Pick the destination.</h2>
+        <p>Safe defaults, named for the job instead of the codec. Inspect any of them with <code>--explain</code>.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Preset</th><th>Output</th><th>What you get</th></tr></thead>
+          <tbody>
+            <tr><td><code>web</code></td><td>.mp4</td><td class="muted">H.264/AAC capped at 1080p, CRF 20, yuv420p, faststart — the safe default</td></tr>
+            <tr><td><code>web-4k</code></td><td>.mp4</td><td class="muted">The same recipe tuned for 4K delivery, CRF 22, slower preset</td></tr>
+            <tr><td><code>mobile</code></td><td>.mp4</td><td class="muted">720p H.264/AAC, CRF 24, 96 kbit/s audio</td></tr>
+            <tr><td><code>social</code></td><td>.mp4</td><td class="muted">9:16 1080×1920, scaled and center-cropped for feeds</td></tr>
+            <tr><td><code>archive</code></td><td>.mkv</td><td class="muted">Lossless FFV1 video + FLAC audio in Matroska</td></tr>
+            <tr><td><code>audio</code></td><td>.opus</td><td class="muted">Opus 128 kbit/s; use .m4a for AAC if libopus is absent</td></tr>
+            <tr><td><code>audio-flac</code></td><td>.flac</td><td class="muted">Lossless audio, no external libraries required</td></tr>
+            <tr><td><code>gif</code></td><td>.gif</td><td class="muted">Palette-generated GIF, 640 px wide at 12 fps</td></tr>
+            <tr><td><code>thumb</code></td><td>.jpg</td><td class="muted">One frame at 1 s, 1280 px wide, quality 2</td></tr>
+            <tr><td><code>remux</code></td><td>.mkv</td><td class="muted">Stream copy — change the container, not the bits</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note" style="margin-top:22px">
+        Missing a codec? Aurora checks the engine first, falls back safely, and says so.
+        <code>aurora doctor</code> shows exactly what your build can do.
+      </p>
+    </div>
+  </section>
+
+  <section id="build" style="background:rgba(14,21,38,.34); border-top:1px solid var(--line); border-bottom:1px solid var(--line)">
+    <div class="wrap split">
+      <div>
+        <div class="kicker">Under the hood</div>
+        <h2 style="margin:10px 0 14px; font-size:clamp(28px,3.6vw,40px); letter-spacing:-.03em; line-height:1.12">Three small parts. No magic.</h2>
+        <p class="muted" style="color:var(--mist); margin:0">
+          The CLI never decodes a frame. It chooses arguments, launches the engine,
+          parses progress, and turns failures into sentences. The engine is a normal
+          FFmpeg binary with a branding patch — inspect it, call it directly, or swap it out.
+        </p>
+        <ul class="checklist">
+          <li><b>aurora</b> — one Python file, no third-party packages</li>
+          <li><b>aurora-core</b> — rebranded FFmpeg, full command-line compatibility</li>
+          <li><b>aurora-probe</b> — rebranded ffprobe for metadata</li>
+          <li>argv arrays, not shell strings; no network access; no implicit overwrite</li>
+        </ul>
+      </div>
+      <div class="code-card">
+        <pre><span class="c"># what the preset actually runs</span>
+<span class="g">$</span> aurora convert in.mov out.mp4 -p web --explain
+
+aurora-core -hide_banner -nostdin -y \
+  -i in.mov \
+  -c:v libx264 -preset medium -crf 20 \
+  -c:a aac -b:a 128k \
+  -vf <span class="v">scale='min(1920,iw)':-2</span> \
+  -movflags +faststart -pix_fmt yuv420p \
+  -progress pipe:1 -nostats \
+  -loglevel warning out.mp4</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="start">
+    <div class="wrap">
+      <div class="section-head">
+        <div class="kicker">Quick start</div>
+        <h2>From download to done in three steps.</h2>
+      </div>
+      <div class="steps">
+        <div class="step">
+          <div class="n">01</div>
+          <h3>Unpack and install</h3>
+          <p><code>tar -xzf aurora-*.tar.gz</code>, then <code>./install.sh --prefix ~/.local</code> for a no-root install. No Python packages, no FFmpeg install.</p>
+        </div>
+        <div class="step">
+          <div class="n">02</div>
+          <h3>Check the engine</h3>
+          <p><code>aurora doctor</code> resolves the core and reports the encoders, filters, and acceleration your build actually has.</p>
+        </div>
+        <div class="step">
+          <div class="n">03</div>
+          <h3>Convert something</h3>
+          <p><code>aurora convert input.mov output.mp4 -p web</code>. Then try <code>mobile</code>, <code>audio</code>, or <code>archive</code>.</p>
+        </div>
+      </div>
+      <p class="note" style="margin-top:28px">
+        Linux x86-64 tarball, GPL-3.0-or-later, FFmpeg attribution and source offer
+        included. The CLI is portable; point <code>AURORA_CORE</code> at any native
+        FFmpeg build on another platform.
+      </p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <div>
+      <strong style="color:var(--ice)">aurora</strong> — media, illuminated.
+      <div style="margin-top:6px">Built on <a href="https://ffmpeg.org">FFmpeg</a>. Independent project, not affiliated with or endorsed by the FFmpeg project.</div>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/agent345345/aurora">GitHub</a>
+      <a href="quickstart.md">Quick start</a>
+      <a href="cli.md">CLI reference</a>
+      <a href="presets.md">Presets</a>
+      <a href="https://github.com/agent345345/aurora/blob/main/NOTICE">Notice</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+  document.querySelectorAll("[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var el = document.getElementById(btn.getAttribute("data-copy"));
+      if (!el) return;
+      var text = el.textContent;
+      var done = function () {
+        var old = btn.textContent;
+        btn.textContent = "copied";
+        setTimeout(function () { btn.textContent = old; }, 1400);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, done);
+      } else {
+        var range = document.createRange();
+        range.selectNodeContents(el);
+        var sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        try { document.execCommand("copy"); } catch (e) {}
+        done();
+      }
+    });
+  });
+</script>
+</body>
+</html>

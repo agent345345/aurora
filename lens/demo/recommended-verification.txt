@@ -1,0 +1,13 @@
+
+  Aurora Lens 0.1.0  ·  compare
+
+                                   reference                     distorted
+  file                aurora-demo-source.mp4          recommended-480p.mp4
+  resolution                        1280x720                       854x480
+  bitrate                         23.23 Mb/s                      688 kb/s
+  size                              22.2 MiB                     671.5 KiB
+
+  Quality
+    VMAF          95.66   p5 94.24   frames 240
+    bitrate delta: -97.0% vs reference
+

@@ -1,0 +1,320 @@
+.TH AURORA 1 "December 2026" "Aurora 1.0.0" "User Commands"
+.SH NAME
+aurora \- a friendlier front-end to FFmpeg
+.SH SYNOPSIS
+.B aurora
+.I command
+.RI [ options ]
+.RI [ arguments ]
+.SH DESCRIPTION
+.B aurora
+is a small, dependency-free command line for common media jobs. It drives a
+rebranded FFmpeg core
+.RB ( aurora-core )
+and a rebranded ffprobe
+.RB ( aurora-probe )
+with quality-first presets, live progress, batch processing, and
+machine-readable output.
+.PP
+The common case is one command:
+.PP
+.RS 4
+.EX
+aurora convert interview.mov interview.mp4 --preset web
+.EE
+.RE
+.PP
+Anything the presets do not cover can be passed through to the core with
+.BR \-\-extra .
+.SH COMMANDS
+.TP
+.B convert \fIIN\fR [\fIOUT\fR] \fB\-\-preset\fR \fIPRESET\fR [\fB\-\-target\-size\fR \fISIZE\fR]
+Transcode one file. If
+.I OUT
+is omitted, a name is derived from the input and the preset's default
+extension. Refuses to overwrite an existing file unless
+.B \-\-overwrite
+is given.
+.BR \-\-target\-size " or " \-\-size
+runs a two-pass encode to hit a size such as
+.BR 300KB " or " 8MB ,
+with one retry if the first pass overshoots.
+.TP
+.B probe \fIIN\fR [\fB\-\-json\fR]
+Inspect a media file: container, duration, size, bitrate, and one line per
+stream. JSON mode returns a stable summary object.
+.TP
+.B presets [\fB\-\-json\fR]
+List the built-in presets, their default extension, and a one-line
+description.
+.TP
+.B doctor [\fB\-\-json\fR]
+Check that the core and probe are runnable, then report which required
+encoders, filters, and hardware accelerators are available. Exit status is
+non-zero only when a fatal problem is found.
+.TP
+.B batch \fIGLOB\fR... \fB\-\-out\-dir\fR \fIDIR\fR
+Convert many inputs with one preset. Continues after individual failures,
+runs up to
+.B \-\-jobs
+files in parallel, and writes
+.B aurora\-manifest.json
+in the output directory.
+.TP
+.B version
+Print the CLI version, product name, and resolved core path.
+.TP
+.B lens \fIARGS\fR...
+Run Aurora Lens, the per-title encode optimiser. Every argument after
+.B lens
+is passed through to
+.BR aurora\-lens ;
+run
+.B aurora lens \-\-help
+for its commands (probe, analyze, compare). The lens executable is found
+next to
+.B aurora
+or via
+.BR AURORA_LENS .
+.SH OPTIONS
+Options common to all commands:
+.TP
+.B \-\-core \fIPATH\fR
+Path to
+.BR aurora\-core
+(or any FFmpeg binary). Overrides
+.BR AURORA_CORE .
+.TP
+.B \-\-probe \fIPATH\fR
+Path to
+.BR aurora\-probe
+(or any ffprobe binary). Overrides
+.BR AURORA_PROBE .
+.TP
+.B \-\-json
+Emit newline-delimited JSON events instead of human-readable output.
+.TP
+.BR \-\-quiet ", " \-q
+Suppress non-error output.
+.TP
+.BR \-h ", " \-\-help
+Show command help and exit.
+.TP
+.B \-\-version
+Show the program version and exit.
+.SS convert options
+.TP
+.BR \-p ", " \-\-preset " " \fIPRESET\fR
+Preset to use. Default:
+.BR web .
+See \fBPRESETS\fR below.
+.TP
+.BR \-y ", " \-\-overwrite
+Allow replacing an existing output file.
+.TP
+.B \-\-explain
+Print the exact core command that would run, then exit. This is the fastest
+way to learn the FFmpeg equivalent of a preset.
+.TP
+.B \-\-dry\-run
+Validate the input, resolve the preset, and print the plan without encoding.
+.TP
+.B \-\-ss \fISECONDS\fR
+Seek to this timestamp before decoding.
+.TP
+.B \-\-t \fISECONDS\fR
+Stop after this many seconds of output.
+.TP
+.B \-\-scale \fIWIDTH:HEIGHT\fR
+Custom scale filter, for example
+.BR 1280:\-2 .
+.TP
+.B \-\-width \fIPIXELS\fR
+Target width; height is derived to preserve aspect ratio.
+.TP
+.B \-\-fps \fIRATE\fR
+Target frame rate.
+.TP
+.B \-\-metadata \fIKEY=VALUE\fR
+Attach a metadata field. May be repeated.
+.TP
+.B \-\-extra \fIARGS\fR...
+Pass all remaining arguments to the core. Place this last.
+.SS batch options
+.TP
+.BR \-o ", " \-\-out\-dir " " \fIDIR\fR
+Output directory. Required.
+.TP
+.BR \-j ", " \-\-jobs " " \fIN\fR
+Number of parallel conversions. Default: number of CPUs, capped at 4.
+.TP
+.BR \-p ", " \-\-preset " " \fIPRESET\fR
+Preset applied to every input.
+.TP
+.BR \-y ", " \-\-overwrite
+Allow replacing existing outputs.
+.SH PRESETS
+.TP
+.B web
+H.264/AAC 1080p MP4, CRF 20, yuv420p, faststart. Recommended default.
+.TP
+.B web\-4k
+The same recipe tuned for 4K delivery.
+.TP
+.B mobile
+Smaller 720p H.264/AAC MP4 for phones and constrained networks.
+.TP
+.B social
+9:16 1080x1920 H.264/AAC MP4 for feeds and stories.
+.TP
+.B archive
+Lossless FFV1 video and FLAC audio in Matroska.
+.TP
+.B audio
+Opus at 128 kbit/s, with an AAC/M4A fallback when libopus is unavailable.
+.TP
+.B audio\-flac
+Lossless FLAC audio.
+.TP
+.B gif
+Palette-generated GIF, 640 px wide at 12 fps.
+.TP
+.B thumb
+A single JPEG frame at 1 second (or half the duration for clips shorter
+than two seconds), 1280 px wide. Use
+.B \-\-ss
+to choose another frame.
+.TP
+.B remux
+Stream copy into Matroska. No re-encoding; very fast and lossless.
+.SH ENVIRONMENT
+.TP
+.B AURORA_CORE
+Default path to the FFmpeg core.
+.TP
+.B AURORA_PROBE
+Default path to the ffprobe binary.
+.TP
+.B AURORA_LENS
+Path to the
+.B aurora\-lens
+executable used by
+.BR "aurora lens" .
+.SH FILES
+.TP
+.I aurora\-manifest.json
+Written by
+.BR batch
+in the output directory. Contains one entry per input with status, output
+path, size, duration, and error text.
+.SH "EXIT STATUS"
+.TP
+.B 0
+Success.
+.TP
+.B 1
+A fatal error: missing core, unreadable input, unsupported preset, or a
+conversion that failed.
+.TP
+.B 2
+Usage error: unknown option, bad preset, or invalid argument value.
+.TP
+.B 130
+Interrupted (SIGINT).
+.PP
+.B batch
+returns 1 if any file failed and 0 only when every file succeeded.
+.SH EXAMPLES
+Convert a camera file to a web-ready MP4:
+.PP
+.RS 4
+.EX
+aurora convert clip.mov clip.mp4 \-p web
+.EE
+.RE
+.PP
+Make a 10-second GIF starting at 00:04:
+.PP
+.RS 4
+.EX
+aurora convert clip.mov loop.gif \-p gif \-\-ss 4 \-\-t 10
+.EE
+.RE
+.PP
+See what a preset actually does:
+.PP
+.RS 4
+.EX
+aurora convert clip.mov out.mp4 \-p archive \-\-explain
+.EE
+.RE
+.PP
+Convert a directory in parallel:
+.PP
+.RS 4
+.EX
+aurora batch 'footage/*.mov' \-o web \-p web \-j 4
+.EE
+.RE
+.PP
+Machine-readable probe:
+.PP
+.RS 4
+.EX
+aurora probe clip.mp4 \-\-json | jq .streams
+.EE
+.RE
+.SH "JSON OUTPUT"
+With
+.BR \-\-json ,
+conversion writes one JSON object per line: streaming
+.B progress
+events followed by a
+.B done
+event.
+.PP
+.RS 4
+.EX
+{"event":"progress","media_s":12.4,"percent":41.2,"speed":1.8,"eta_s":8.1}
+{"event":"done","output":"out.mp4","bytes":717287,"elapsed_s":1.36}
+.EE
+.RE
+.PP
+.B probe \-\-json
+writes a single summary object with
+.BR file ,
+.BR format ,
+.BR duration_s ,
+.BR size_bytes ,
+.B bitrate ,
+and a
+.B streams
+array. Each stream includes
+.B type
+and
+.BR codec ;
+video streams add
+.BR width ,
+.BR height ,
+.BR fps ,
+and
+.BR pix_fmt ;
+audio streams add
+.BR sample_rate ,
+.BR channels ,
+and
+.BR channel_layout .
+.PP
+Consumers should ignore unknown fields so that new fields can be added
+without breaking scripts.
+.SH ATTRIBUTION
+Aurora is built on FFmpeg and is not affiliated with or endorsed by the
+FFmpeg project. FFmpeg is a trademark of Fabrice Bellard, originator of the
+FFmpeg project. See the NOTICE file in the distribution for licence terms
+and the corresponding source offer.
+.SH "SEE ALSO"
+.BR ffmpeg (1),
+.BR ffprobe (1),
+.BR jq (1)
+.PP
+Project home: https://github.com/agent345345/aurora

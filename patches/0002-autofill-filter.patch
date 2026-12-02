@@ -1,0 +1,431 @@
+diff --git a/doc/filters.texi b/doc/filters.texi
+index 5ccdae0..e240ded 100644
+--- a/doc/filters.texi
++++ b/doc/filters.texi
+@@ -8777,6 +8777,40 @@ Set the blend amount for pixels that are not similar.
+ 
+ This filter supports the all above options as @ref{commands}.
+ 
++@section autofill
++
++Fit the input into a target frame size and fill the remaining area with a
++blurred, darkened cover of the input. This is useful for reframing
++landscape sources for vertical or square social formats without black bars.
++
++The filter accepts the following options:
++
++@table @option
++@item w, h
++Set the output width and height. Defaults to the input size. Both values
++must be even.
++@item blur
++Set the background blur strength as the downscale factor used before
++scaling back up. A value of 1 disables blurring. Default is 8.
++@item darken
++Set the amount by which the background is darkened, between 0 and 1.
++Default is 0.15.
++@end table
++
++@subsection Examples
++
++@itemize
++@item
++Reframe a 16:9 clip as 1080x1920 for vertical video:
++@example
++ffmpeg -i input.mp4 -vf autofill=1080:1920 -c:v libx264 -crf 20 output.mp4
++@end example
++@end itemize
++
++@subsection Commands
++
++This filter supports the all above options as @ref{commands}.
++
+ @section bbox
+ 
+ Compute the bounding box for the non-black pixels in the input frame
+diff --git a/libavfilter/Makefile b/libavfilter/Makefile
+index 8f3c644..3f25afb 100644
+--- a/libavfilter/Makefile
++++ b/libavfilter/Makefile
+@@ -198,6 +198,7 @@ OBJS-$(CONFIG_ALPHAMERGE_FILTER)             += vf_alphamerge.o framesync.o
+ OBJS-$(CONFIG_AMPLIFY_FILTER)                += vf_amplify.o
+ OBJS-$(CONFIG_ASS_FILTER)                    += vf_subtitles.o
+ OBJS-$(CONFIG_ATADENOISE_FILTER)             += vf_atadenoise.o
++OBJS-$(CONFIG_AUTOFILL_FILTER)               += vf_autofill.o
+ OBJS-$(CONFIG_AVGBLUR_FILTER)                += vf_avgblur.o
+ OBJS-$(CONFIG_AVGBLUR_OPENCL_FILTER)         += vf_avgblur_opencl.o opencl.o \
+                                                 opencl/avgblur.o boxblur.o
+diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
+index 9f07bf8..3f92c26 100644
+--- a/libavfilter/allfilters.c
++++ b/libavfilter/allfilters.c
+@@ -183,6 +183,7 @@ extern const FFFilter ff_vf_alphamerge;
+ extern const FFFilter ff_vf_amplify;
+ extern const FFFilter ff_vf_ass;
+ extern const FFFilter ff_vf_atadenoise;
++extern const FFFilter ff_vf_autofill;
+ extern const FFFilter ff_vf_avgblur;
+ extern const FFFilter ff_vf_avgblur_opencl;
+ extern const FFFilter ff_vf_avgblur_vulkan;
+diff --git a/libavfilter/vf_autofill.c b/libavfilter/vf_autofill.c
+new file mode 100644
+index 0000000..27cab13
+--- /dev/null
++++ b/libavfilter/vf_autofill.c
+@@ -0,0 +1,356 @@
++/*
++ * Copyright (c) 2026 Aurora Media Engine contributors
++ *
++ * This file is part of Aurora Media Engine, a fork of FFmpeg.
++ *
++ * Aurora is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU Lesser General Public License as
++ * published by the Free Software Foundation; either version 2.1
++ * of the License, or (at your option) any later version.
++ *
++ * Aurora is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with Aurora; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/**
++ * @file
++ * autofill video filter: fit the input into a target frame and fill the
++ * remaining area with a blurred, optionally darkened cover of the input.
++ *
++ * This replaces the usual multi-filter incantation
++ *
++ *   split[a][b]; [a]scale=...,crop=...,boxblur=...[bg];
++ *   [b]scale=...:force_original_aspect_ratio=decrease[fg];
++ *   [bg][fg]overlay=(W-w)/2:(H-h)/2
++ *
++ * with a single, fast filter. It is aimed at social/vertical reframing
++ * (16:9 -> 9:16, 1:1, 4:5) where the background should keep the context
++ * of the original shot instead of being black.
++ */
++
++#include <math.h>
++
++#include "libavutil/imgutils.h"
++#include "libavutil/opt.h"
++#include "libavutil/pixdesc.h"
++#include "libswscale/swscale.h"
++
++#include "avfilter.h"
++#include "filters.h"
++#include "formats.h"
++#include "video.h"
++
++typedef struct AutoFillContext {
++    const AVClass *class;
++
++    int out_w, out_h;       ///< requested output size (0 = input size)
++    int blur;               ///< background blur strength (downscale factor)
++    double darken;          ///< background darkening, 0.0 - 1.0
++
++    int in_w, in_h;         ///< current input size
++    int cover_w, cover_h;   ///< size that covers the output, same AR as input
++    int fit_w, fit_h;       ///< size that fits inside the output, same AR
++    int small_w, small_h;   ///< downscaled background used for the blur
++
++    struct SwsContext *sws_cover;
++    struct SwsContext *sws_fit;
++    struct SwsContext *sws_down;
++    struct SwsContext *sws_up;
++
++    AVFrame *cover;         ///< input scaled to cover the output
++    AVFrame *fit;           ///< input scaled to fit inside the output
++    AVFrame *small;         ///< downscaled background
++} AutoFillContext;
++
++static int query_formats(const AVFilterContext *ctx,
++                         AVFilterFormatsConfig **cfg_in,
++                         AVFilterFormatsConfig **cfg_out)
++{
++    static const enum AVPixelFormat pix_fmts[] = {
++        AV_PIX_FMT_YUV420P,
++        AV_PIX_FMT_NONE,
++    };
++
++    return ff_set_common_formats2(ctx, cfg_in, cfg_out,
++                                  ff_make_format_list(pix_fmts));
++}
++
++/* Scale src into the already allocated dst frame. */
++static int scale_into(struct SwsContext **sws, AVFrame *dst, const AVFrame *src)
++{
++    *sws = sws_getCachedContext(*sws,
++                                src->width, src->height, src->format,
++                                dst->width, dst->height, dst->format,
++                                SWS_BILINEAR, NULL, NULL, NULL);
++    if (!*sws)
++        return AVERROR(ENOMEM);
++
++    if (sws_scale(*sws, (const uint8_t *const *)src->data, src->linesize,
++                  0, src->height, dst->data, dst->linesize) < 0)
++        return AVERROR(EINVAL);
++
++    return 0;
++}
++
++static int alloc_yuv420p(AVFrame **pf, int w, int h)
++{
++    AVFrame *f;
++    int ret;
++
++    av_frame_free(pf);
++
++    f = av_frame_alloc();
++    if (!f)
++        return AVERROR(ENOMEM);
++
++    f->format = AV_PIX_FMT_YUV420P;
++    f->width  = w;
++    f->height = h;
++
++    ret = av_frame_get_buffer(f, 32);
++    if (ret < 0) {
++        av_frame_free(&f);
++        return ret;
++    }
++
++    *pf = f;
++    return 0;
++}
++
++/* Copy the even-aligned w x h area at (sx, sy) of src to (dx, dy) of dst. */
++static void copy_area(AVFrame *dst, int dx, int dy,
++                      const AVFrame *src, int sx, int sy, int w, int h)
++{
++    const int cw = w >> 1;
++    const int ch = h >> 1;
++    int p;
++
++    av_image_copy_plane(dst->data[0] + dy * dst->linesize[0] + dx,
++                        dst->linesize[0],
++                        src->data[0] + sy * src->linesize[0] + sx,
++                        src->linesize[0], w, h);
++
++    for (p = 1; p < 3; p++) {
++        av_image_copy_plane(dst->data[p] + (dy >> 1) * dst->linesize[p] + (dx >> 1),
++                            dst->linesize[p],
++                            src->data[p] + (sy >> 1) * src->linesize[p] + (sx >> 1),
++                            src->linesize[p], cw, ch);
++    }
++}
++
++static void darken_luma(AVFrame *f, int w, int h, double amount)
++{
++    const int factor = (int)((1.0 - amount) * 256.0 + 0.5);
++    int y;
++
++    if (factor >= 256)
++        return;
++
++    for (y = 0; y < h; y++) {
++        uint8_t *row = f->data[0] + y * f->linesize[0];
++        int x;
++        for (x = 0; x < w; x++)
++            row[x] = (row[x] * factor) >> 8;
++    }
++}
++
++static void free_buffers(AutoFillContext *s)
++{
++    av_frame_free(&s->cover);
++    av_frame_free(&s->fit);
++    av_frame_free(&s->small);
++    sws_freeContext(s->sws_cover);
++    sws_freeContext(s->sws_fit);
++    sws_freeContext(s->sws_down);
++    sws_freeContext(s->sws_up);
++    s->sws_cover = s->sws_fit = s->sws_down = s->sws_up = NULL;
++    s->in_w = s->in_h = 0;
++}
++
++static int setup(AutoFillContext *s, int in_w, int in_h)
++{
++    const int W = s->out_w;
++    const int H = s->out_h;
++    double cover, fit;
++    int ret;
++
++    if (s->in_w == in_w && s->in_h == in_h && s->cover)
++        return 0;
++
++    free_buffers(s);
++    s->in_w = in_w;
++    s->in_h = in_h;
++
++    cover = FFMAX((double)W / in_w, (double)H / in_h);
++    fit   = FFMIN((double)W / in_w, (double)H / in_h);
++
++    s->cover_w = FFALIGN((int)ceil(in_w * cover), 2);
++    s->cover_h = FFALIGN((int)ceil(in_h * cover), 2);
++    s->cover_w = FFMAX(s->cover_w, W + (W & 1));
++    s->cover_h = FFMAX(s->cover_h, H + (H & 1));
++
++    s->fit_w = FFALIGN((int)floor(in_w * fit), 2);
++    s->fit_h = FFALIGN((int)floor(in_h * fit), 2);
++    s->fit_w = av_clip(s->fit_w, 2, W);
++    s->fit_h = av_clip(s->fit_h, 2, H);
++
++    if (s->blur > 1) {
++        s->small_w = FFMAX(2, (W / s->blur) & ~1);
++        s->small_h = FFMAX(2, (H / s->blur) & ~1);
++    }
++
++    if ((ret = alloc_yuv420p(&s->cover, s->cover_w, s->cover_h)) < 0 ||
++        (ret = alloc_yuv420p(&s->fit,   s->fit_w,   s->fit_h))   < 0)
++        goto fail;
++
++    if (s->blur > 1 &&
++        (ret = alloc_yuv420p(&s->small, s->small_w, s->small_h)) < 0)
++        goto fail;
++
++    return 0;
++
++fail:
++    free_buffers(s);
++    return ret;
++}
++
++static int config_input(AVFilterLink *inlink)
++{
++    AVFilterContext *ctx = inlink->dst;
++    AutoFillContext *s = ctx->priv;
++    AVFilterLink *outlink = ctx->outputs[0];
++
++    s->out_w = s->out_w ? s->out_w : inlink->w;
++    s->out_h = s->out_h ? s->out_h : inlink->h;
++
++    if (s->out_w < 2 || s->out_h < 2 ||
++        (s->out_w & 1) || (s->out_h & 1)) {
++        av_log(ctx, AV_LOG_ERROR,
++               "autofill output size must be even and at least 2x2 (got %dx%d)\n",
++               s->out_w, s->out_h);
++        return AVERROR(EINVAL);
++    }
++
++    outlink->w = s->out_w;
++    outlink->h = s->out_h;
++    outlink->sample_aspect_ratio = (AVRational){ 1, 1 };
++
++    return 0;
++}
++
++static int filter_frame(AVFilterLink *inlink, AVFrame *in)
++{
++    AVFilterContext *ctx = inlink->dst;
++    AutoFillContext *s = ctx->priv;
++    AVFilterLink *outlink = ctx->outputs[0];
++    const int W = s->out_w;
++    const int H = s->out_h;
++    AVFrame *out = NULL;
++    int ret = 0;
++
++    ret = setup(s, in->width, in->height);
++    if (ret < 0)
++        goto fail;
++
++    /* Nothing to reframe: keep the frame untouched. */
++    if (in->width == W && in->height == H)
++        return ff_filter_frame(outlink, in);
++
++    out = ff_get_video_buffer(outlink, W, H);
++    if (!out) {
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    av_frame_copy_props(out, in);
++
++    if (s->fit_w == W && s->fit_h == H) {
++        /* The input already fills the output; a background would be hidden. */
++        ret = scale_into(&s->sws_fit, out, in);
++        if (ret < 0)
++            goto fail;
++    } else {
++        /* Background: scale to cover, center-crop, then blur by
++         * downscaling and scaling back up. */
++        ret = scale_into(&s->sws_cover, s->cover, in);
++        if (ret < 0)
++            goto fail;
++
++        copy_area(out, 0, 0, s->cover,
++                  (s->cover_w - W) >> 1, (s->cover_h - H) >> 1, W, H);
++
++        if (s->blur > 1) {
++            ret = scale_into(&s->sws_down, s->small, out);
++            if (ret < 0)
++                goto fail;
++            ret = scale_into(&s->sws_up, out, s->small);
++            if (ret < 0)
++                goto fail;
++        }
++
++        if (s->darken > 0.0)
++            darken_luma(out, W, H, s->darken);
++
++        /* Foreground: fit inside the output and center it. */
++        ret = scale_into(&s->sws_fit, s->fit, in);
++        if (ret < 0)
++            goto fail;
++
++        copy_area(out, (W - s->fit_w) >> 1, (H - s->fit_h) >> 1,
++                  s->fit, 0, 0, s->fit_w, s->fit_h);
++    }
++
++    av_frame_free(&in);
++    return ff_filter_frame(outlink, out);
++
++fail:
++    av_frame_free(&out);
++    av_frame_free(&in);
++    return ret;
++}
++
++static av_cold void uninit(AVFilterContext *ctx)
++{
++    AutoFillContext *s = ctx->priv;
++    free_buffers(s);
++}
++
++#define OFFSET(x) offsetof(AutoFillContext, x)
++#define FLAGS AV_OPT_FLAG_FILTERING_PARAM | AV_OPT_FLAG_VIDEO_PARAM
++
++static const AVOption autofill_options[] = {
++    { "w",      "output width (default: input width)",  OFFSET(out_w),  AV_OPT_TYPE_INT,    { .i64 = 0 },      0, 16384, FLAGS },
++    { "h",      "output height (default: input height)", OFFSET(out_h), AV_OPT_TYPE_INT,    { .i64 = 0 },      0, 16384, FLAGS },
++    { "blur",   "background blur strength (1 disables)", OFFSET(blur),  AV_OPT_TYPE_INT,    { .i64 = 8 },      0, 64,    FLAGS },
++    { "darken", "background darkening",                  OFFSET(darken), AV_OPT_TYPE_DOUBLE, { .dbl = 0.15 },   0.0, 1.0, FLAGS },
++    { NULL }
++};
++
++AVFILTER_DEFINE_CLASS(autofill);
++
++static const AVFilterPad avfilter_vf_autofill_inputs[] = {
++    {
++        .name         = "default",
++        .type         = AVMEDIA_TYPE_VIDEO,
++        .filter_frame = filter_frame,
++        .config_props = config_input,
++    },
++};
++
++const FFFilter ff_vf_autofill = {
++    .p.name        = "autofill",
++    .p.description = NULL_IF_CONFIG_SMALL("Fit video into a target size with a blurred background fill."),
++    .p.priv_class  = &autofill_class,
++    .p.flags       = AVFILTER_FLAG_SUPPORT_TIMELINE_GENERIC,
++    .priv_size     = sizeof(AutoFillContext),
++    .uninit        = uninit,
++    FILTER_INPUTS(avfilter_vf_autofill_inputs),
++    FILTER_OUTPUTS(ff_video_default_filterpad),
++    FILTER_QUERY_FUNC2(query_formats),
++};

@@ -1,49 +1,45 @@
 # Corresponding source
 
-Aurora distributes GPLv3 binaries. This file identifies the exact source and
-build configuration for each binary in the release, and the modifications made
-by Aurora.
+Aurora ships FFmpeg-based engines. They are GPL-licensed, and the complete
+corresponding source for each is available.
 
-## `aurora-core`
+## `aurora-core` / `aurora-probe` (default)
 
-- Project: FFmpeg, version **7.0.2**
+- Upstream: FFmpeg 9.1.git, commit `c8df5bb` (2026-12-02).
+- Source delta: [`patches/0001-aurora-identity.patch`](patches/0001-aurora-identity.patch)
+  changes program names, version/usage banners and ffprobe JSON identity only;
+  no codec, muxer, demuxer or filter code is changed.
+- Build record and exact configure line: [`patches/BUILD.md`](patches/BUILD.md).
+  x86 SIMD and external codecs (x264, x265, vpx, opus, mp3lame, aom, dav1d)
+  are enabled; the engine is GPL-2.0-or-later and this distribution is GPLv3.
+- Upstream source: <https://github.com/FFmpeg/FFmpeg/tree/c8df5bb>
+- The bundled `lib/` directory holds the shared codec libraries; keep it with
+  the binaries. `aurora-core -version` prints the full build configuration.
+
+## `aurora-measure` (optional VMAF companion)
+
+- Upstream: FFmpeg 7.0.2 static build (`ffmpeg-7.0.2-amd64-static`).
+- Modification: the embedded program name `ffmpeg` is replaced with `aurora`;
+  no media code is changed. Reproduce with
+  [`tools/rebrand-engine.py`](tools/rebrand-engine.py).
 - Upstream source: <https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz>
-- Binary base: the static Linux x86-64 build published at
-  <https://johnvansickle.com/ffmpeg/> (its build configuration is printed by
-  `aurora-core -version`)
-- Aurora modification: the `program_name` string literal was changed from
-  `ffmpeg` to `aurora` so the engine reports itself under the Aurora name.
-  No algorithmic or codec changes were made. The same change, expressed as a
-  source patch, is in `patches/0001-aurora-rebrand.patch`.
-- Rebuild:
+- Shipped only when the default engine lacks `libvmaf`; Aurora Lens uses it for
+  VMAF measurement while encoding with the default engine.
 
-  ```sh
-  curl -LO https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz
-  tar xf ffmpeg-7.0.2.tar.xz && cd ffmpeg-7.0.2
-  git init -q && git add -A && git commit -qm base
-  git apply /path/to/patches/0001-aurora-rebrand.patch
-  ./configure --disable-doc --enable-gpl --enable-version3 \
-              --enable-libx264 --enable-libx265 --enable-libvpx \
-              --enable-libopus --enable-libmp3lame --enable-libaom \
-              --enable-libdav1d
-  make -j"$(nproc)"
-  ```
+## Additional engine builds
 
-## `aurora-probe`
+If a release bundles another engine build, its upstream commit, patches and
+configure line are recorded in the release's `BUILD.md` and source archive.
 
-- Project: FFmpeg, development tree at commit
-  `c8df5bb` (2026-12-02), version string `9.1.git`
-- Upstream source: <https://git.ffmpeg.org/ffmpeg.git>
-  (`git clone https://git.ffmpeg.org/ffmpeg.git && git checkout c8df5bb`)
-- Aurora modification: `patches/0001-aurora-rebrand.patch` (program name,
-  version banner, and help epilogue). No codec or demuxer behaviour changes.
-- Build configuration: `--disable-doc --disable-debug --enable-gpl
-  --disable-x86asm --disable-autodetect --enable-ffmpeg --enable-ffprobe`
-- Rebuild: apply the patch, run the configure line above, then `make ffprobe`.
+## Release source asset
 
-## Written offer
+Every release includes a source archive containing:
 
-If you received a binary and cannot obtain the corresponding source from the
-upstream locations above, contact the Aurora maintainers through the repository
-issue tracker and a copy of the exact source used for the binary will be made
-available for at least three years, in accordance with GPLv3 section 6.
+- the FFmpeg source trees for each shipped engine,
+- the Aurora rebrand patches and build record,
+- a snapshot of this repository.
+
+If the asset is missing, the same material is available from this repository
+and from <https://ffmpeg.org/download.html>.
+
+Aurora's own code is licensed under GPL-3.0-or-later; see [`LICENSE`](LICENSE).

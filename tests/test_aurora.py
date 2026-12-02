@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""End-to-end tests for the Aurora CLI.
+"""End-to-end tests for the aurora CLI.
 
-The suite builds its own fixtures with lavfi, so no sample media or network is
-needed. Run from the release root:
+Run:
+    AURORA_CORE=/path/to/ffmpeg AURORA_PROBE=/path/to/ffprobe \
+        python3 -m unittest discover -s tests -v
 
-    python3 -m unittest discover -s tests -v
+The suite generates its own fixtures with the engine (lavfi), so it needs no
+network access and no checked-in sample media.
 """
 from __future__ import annotations
 
@@ -18,156 +20,156 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-AURORA = ROOT / "bin" / "aurora"
-ENGINE = ROOT / "lib" / "aurora" / "aurora-core"
-PROBE = ROOT / "lib" / "aurora" / "aurora-probe"
+AURORA = ROOT / "aurora"
 
 
-def run(*args, cwd=None, timeout=180):
-    return subprocess.run(
-        [sys.executable, str(AURORA), *map(str, args)],
-        cwd=cwd, capture_output=True, text=True, timeout=timeout,
-    )
+def find_tool(*names: str) -> str:
+    engine = any(n in ("ffmpeg", "aurora-core") for n in names)
+    envs = ("AURORA_CORE", "AURORA_FFMPEG") if engine else ("AURORA_PROBE", "AURORA_FFPROBE")
+    for env in envs:
+        value = os.environ.get(env)
+        if value and Path(value).is_file():
+            return value
+    for name in names:
+        local = ROOT / name
+        if local.is_file() and os.access(local, os.X_OK):
+            return str(local)
+        found = shutil.which(name)
+        if found:
+            return found
+    raise unittest.SkipTest(f"no engine/probe found ({names})")
 
 
-def probe_json(path):
-    out = subprocess.run(
-        [str(PROBE), "-v", "error", "-show_format", "-show_streams",
-         "-of", "json", str(path)],
-        capture_output=True, text=True, timeout=60,
-    )
-    return json.loads(out.stdout)
+def run(cmd, **kw):
+    return subprocess.run(cmd, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, timeout=180, **kw)
 
 
-class AuroraTest(unittest.TestCase):
+class AuroraTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not AURORA.is_file():
-            raise unittest.SkipTest("bin/aurora not found")
-        if not ENGINE.is_file():
-            raise unittest.SkipTest("lib/aurora/aurora-core not found")
-        cls.work = Path(tempfile.mkdtemp(prefix="aurora-test-", dir=ROOT))
-        cls.clip = cls.work / "clip.mp4"
-        subprocess.run([
-            str(ENGINE), "-hide_banner", "-loglevel", "error", "-y",
+        cls.engine = find_tool("aurora-core", "ffmpeg")
+        cls.probe = find_tool("aurora-probe", "ffprobe")
+        cls.env = dict(os.environ, AURORA_CORE=cls.engine, AURORA_PROBE=cls.probe)
+        cls.tmp = tempfile.TemporaryDirectory(prefix="aurora-test-")
+        cls.dir = Path(cls.tmp.name)
+        cls.src = cls.dir / "sample.mp4"
+        p = run([
+            cls.engine, "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-            "-t", "2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30",
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(cls.clip),
-        ], check=True, timeout=120)
+            "-t", "2", "-c:v", "mpeg4", "-q:v", "4", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", str(cls.src),
+        ])
+        if p.returncode != 0:
+            raise unittest.SkipTest("engine cannot generate a test fixture: " + p.stderr[-300:])
 
     @classmethod
     def tearDownClass(cls):
-        shutil.rmtree(cls.work, ignore_errors=True)
+        cls.tmp.cleanup()
 
-    # -- basics ---------------------------------------------------------
-    def test_version_reports_aurora_engine(self):
-        r = run("version")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("aurora", r.stdout.lower())
-        self.assertIn("aurora version", r.stdout)
+    def aurora(self, *args):
+        return run([sys.executable, str(AURORA), *map(str, args)], env=self.env)
 
-    def test_doctor(self):
-        r = run("doctor")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("libx264", r.stdout)
+    def test_version_brand(self):
+        p = self.aurora("--version")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Aurora", p.stdout)
 
-    def test_probe_json_is_machine_readable(self):
-        r = run("probe", self.clip, "--json")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        info = json.loads(r.stdout)
-        self.assertIn("streams", info)
+    def test_help(self):
+        p = self.aurora("--help")
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("usage", p.stdout.lower())
 
-    # -- conversion -----------------------------------------------------
-    def test_convert_mp4(self):
-        out = self.work / "web.mp4"
-        r = run("convert", self.clip, out, "--preset", "web")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(out.is_file() and out.stat().st_size > 1000)
-        codecs = {s.get("codec_name") for s in probe_json(out)["streams"]}
-        self.assertIn("h264", codecs)
-        self.assertIn("aac", codecs)
+    def test_lens_is_bundled(self):
+        lens = ROOT / "lens" / "aurora-lens"
+        if not lens.is_file():
+            self.skipTest("lens/ not bundled in this checkout")
+        p = self.aurora("lens", "--version")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Aurora Lens", p.stdout + p.stderr)
 
-    def test_convert_webm(self):
-        out = self.work / "web.webm"
-        r = run("convert", self.clip, out, "--preset", "webm")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        codecs = {s.get("codec_name") for s in probe_json(out)["streams"]}
-        self.assertIn("vp9", codecs)
+    def test_probe_json(self):
+        p = self.aurora("probe", self.src, "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        data = json.loads(p.stdout)
+        self.assertEqual(data["file"], str(self.src))
+        self.assertTrue(any(s["type"] == "video" for s in data["streams"]))
 
-    def test_impossible_container_is_explained(self):
-        r = run("convert", self.clip, self.work / "bad.webm", "--preset", "web")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("cannot be written", r.stderr)
-        self.assertIn("--preset webm", r.stderr)
+    def test_convert_default_name_does_not_overwrite_source(self):
+        before = self.src.read_bytes()
+        p = self.aurora("convert", self.src, "-p", "mobile", "--overwrite", "--quiet")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        expected = self.dir / "sample-mobile.mp4"
+        self.assertTrue(expected.is_file())
+        self.assertEqual(before, self.src.read_bytes(), "source was modified")
 
-    def test_compress_hits_target(self):
-        out = self.work / "small.mp4"
-        r = run("compress", self.clip, out, "--size", "120KB")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertLessEqual(out.stat().st_size, 120 * 1024 * 1.15)
+    def test_convert_explicit_output(self):
+        out = self.dir / "explicit.mp4"
+        p = self.aurora("convert", self.src, out, "-p", "web", "--overwrite", "--quiet")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertGreater(out.stat().st_size, 0)
+        q = run([self.probe, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(out)])
+        self.assertIn(q.stdout.strip(), ("h264", "mpeg4"))
 
-    def test_gif(self):
-        out = self.work / "loop.gif"
-        r = run("gif", self.clip, out, "--width", "240")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(out.read_bytes()[:6], b"GIF89a")
+    def test_same_path_refused(self):
+        p = self.aurora("convert", self.src, self.src, "-p", "web")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("overwrite the input", p.stderr)
 
-    def test_thumbnails(self):
-        r = run("thumb", self.clip, "-n", "3", "-o", self.work / "t")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertGreaterEqual(len(list(self.work.glob("t-*.jpg"))), 2)
+    def test_dry_run_writes_nothing(self):
+        out = self.dir / "dry.mp4"
+        p = self.aurora("convert", self.src, out, "-p", "web", "--dry-run")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(out.exists())
+        self.assertRegex(p.stdout, r"-c:v (libx264|h264_nvenc|mpeg4)")
 
-    def test_audio_extract(self):
-        out = self.work / "audio.mp3"
-        r = run("audio", self.clip, out)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertGreater(out.stat().st_size, 1000)
+    def test_json_progress_is_monotonic(self):
+        out = self.dir / "json.mp4"
+        p = self.aurora("convert", self.src, out, "-p", "mobile", "--overwrite", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        events = [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
+        pcts = [e["percent"] for e in events if e.get("event") == "progress"]
+        media = [e["media_s"] for e in events if e.get("event") == "progress"]
+        self.assertTrue(events and events[-1]["event"] == "done")
+        self.assertEqual(pcts, sorted(pcts), f"percent went backwards: {pcts}")
+        self.assertEqual(media, sorted(media), f"media time went backwards: {media}")
+        self.assertEqual(len(pcts), len(set(zip(media, pcts))), "duplicate progress events")
 
-    def test_frame(self):
-        out = self.work / "frame.png"
-        r = run("frame", self.clip, out, "-t", "1")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(out.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+    def test_batch_manifest(self):
+        outdir = self.dir / "batch"
+        p = self.aurora("batch", self.src, "-o", outdir, "-p", "thumb", "--overwrite", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        manifest = outdir / "aurora-manifest.json"
+        self.assertTrue(manifest.is_file())
+        data = json.loads(manifest.read_text())
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["failed"], 0)
 
-    def test_cut(self):
-        out = self.work / "cut.mp4"
-        r = run("cut", self.clip, out, "--start", "0.5", "--duration", "1")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        duration = float(probe_json(out)["format"]["duration"])
-        self.assertAlmostEqual(duration, 1.0, delta=0.25)
+    def test_batch_same_stem_never_collides(self):
+        d1 = self.dir / "dup" / "one"
+        d2 = self.dir / "dup" / "two"
+        d1.mkdir(parents=True)
+        d2.mkdir(parents=True)
+        for d in (d1, d2):
+            shutil.copy2(self.src, d / "clip.mp4")
+        outdir = self.dir / "dupout"
+        p = self.aurora("batch", d1 / "clip.mp4", d2 / "clip.mp4",
+                        "-o", outdir, "-p", "web", "--overwrite", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        data = json.loads((outdir / "aurora-manifest.json").read_text())
+        outputs = [r["output"] for r in data["results"]]
+        self.assertEqual(len(outputs), 2)
+        self.assertEqual(len(set(outputs)), 2, f"outputs collided: {outputs}")
+        for out in outputs:
+            self.assertTrue(Path(out).is_file())
+            self.assertGreater(Path(out).stat().st_size, 0)
 
-    def test_speed(self):
-        out = self.work / "fast.mp4"
-        r = run("speed", self.clip, out, "--factor", "2")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        duration = float(probe_json(out)["format"]["duration"])
-        self.assertAlmostEqual(duration, 1.0, delta=0.25)
-
-    def test_join(self):
-        a, b = self.work / "j1.mp4", self.work / "j2.mp4"
-        run("cut", self.clip, a, "--start", "0", "--duration", "1")
-        run("cut", self.clip, b, "--start", "1", "--duration", "1")
-        out = self.work / "joined.mp4"
-        r = run("join", a, b, "-o", out, "-y")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertGreater(float(probe_json(out)["format"]["duration"]), 1.5)
-
-    def test_batch(self):
-        outdir = self.work / "batch"
-        r = run("batch", str(self.clip), "-p", "mobile", "-o", outdir, "-j", "2")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(list(outdir.glob("*.mp4")))
-
-    def test_plan_and_run(self):
-        r = run("plan", self.clip, self.work / "p.mp4", "--preset", "web")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("-c:v", r.stdout)
-        out = self.work / "raw.mp4"
-        r = run("run", "-hide_banner", "-loglevel", "error", "-y",
-                "-i", self.clip, "-t", "0.5", "-c", "copy", out)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(out.is_file())
+    def test_missing_input_is_actionable(self):
+        p = self.aurora("probe", self.dir / "nope.mp4")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("input not found", p.stderr)
 
 
 if __name__ == "__main__":

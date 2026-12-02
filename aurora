@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PRODUCT = "Aurora Media Engine"
 
 # --------------------------------------------------------------------------
@@ -982,10 +982,10 @@ def cmd_batch(args) -> int:
         while str(dst) in used:
             dst = out_dir / f"{base}-{n}{preset.ext}"
             n += 1
+        used.add(str(dst))
         if dst.exists() and not args.overwrite:
             skipped.append({"source": src, "output": str(dst), "reason": "exists"})
             continue
-        used.add(str(dst))
         jobs.append((src, str(dst)))
     if not jobs:
         eprint(f"aurora: nothing to do ({len(skipped)} output(s) already exist; use --overwrite)")

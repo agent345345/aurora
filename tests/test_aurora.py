@@ -166,6 +166,25 @@ class AuroraTests(unittest.TestCase):
             self.assertTrue(Path(out).is_file())
             self.assertGreater(Path(out).stat().st_size, 0)
 
+    def test_batch_same_stem_with_existing_first_output(self):
+        d1 = self.dir / "dup2" / "one"
+        d2 = self.dir / "dup2" / "two"
+        d1.mkdir(parents=True)
+        d2.mkdir(parents=True)
+        for d in (d1, d2):
+            shutil.copy2(self.src, d / "clip.mp4")
+        outdir = self.dir / "dup2out"
+        outdir.mkdir()
+        sentinel = outdir / "clip.mp4"
+        sentinel.write_bytes(b"keep me")
+        p = self.aurora("batch", d1 / "clip.mp4", d2 / "clip.mp4",
+                        "-o", outdir, "-p", "web")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(sentinel.read_bytes(), b"keep me")
+        second = outdir / "clip-2.mp4"
+        self.assertTrue(second.is_file(), p.stderr)
+        self.assertGreater(second.stat().st_size, 0)
+
     def test_missing_input_is_actionable(self):
         p = self.aurora("probe", self.dir / "nope.mp4")
         self.assertNotEqual(p.returncode, 0)

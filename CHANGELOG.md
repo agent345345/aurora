@@ -6,34 +6,49 @@ functionality and copyright remain with the FFmpeg developers.
 
 ## 1.1.0 "Aurora" — 2026-12-02
 
-### Engines
+### Added
 
-- `aurora-core` / `aurora-probe` are now a source build of FFmpeg 9.1.git
-  (`c8df5bb`) with x86 SIMD and external codecs: libx264, libx265, libvpx-vp9,
-  libaom-av1, libopus, libmp3lame and libdav1d. The required shared libraries
-  ship in `lib/` and are found through the binaries' `$ORIGIN` RPATH.
-- `aurora-measure` is bundled as a static, libvmaf-capable companion for
-  Aurora Lens when the default engine has no VMAF filter.
+- `convert --target-size SIZE` (alias `--size`): two-pass x264/x265 encode with
+  one automatic retry when the first pass overshoots, for upload limits and
+  attachment caps.
+- Aurora Lens 0.1.0, bundled as `aurora lens` for VMAF/SSIM quality targeting,
+  with a static `aurora-measure` companion when the default engine lacks
+  `libvmaf`.
+- `PREFIX=` support in `install.sh`, alongside `--prefix`, and engine libraries
+  installed under `$PREFIX/bin/lib`.
+- Man page, bash/zsh/fish completions, and `SOURCE.md` in the release and
+  installed documentation.
 
-### Added — Aurora Lens
+### Changed
 
-- Per-title encode analysis: `aurora lens probe|analyze|compare|doctor`.
-- VMAF/SSIM/PSNR measurement, alignment-safe sampling and preset
-  recommendations. Installed as `aurora-lens` as well as a subcommand.
+- Default engine is now a source build of FFmpeg 9.1.git (`c8df5bb`) with the
+  Aurora identity patch, x86 SIMD, and libx264/libx265/libvpx/libaom/libdav1d/
+  libopus/libmp3lame. Shared codec libraries ship in `lib/`.
+- Release packaging handles dynamic engines and checksums `lib/`; the optional
+  secondary provenance build is no longer shipped by default.
 
-### CLI and packaging
+### Fixed
 
-- `aurora convert --target-size/--size` performs a real two-pass x264/x265
-  encode with a bounded overshoot retry.
-- Batch output names are reserved before workers start, so same-stem inputs
-  from different folders can no longer overwrite each other.
-- Release tarballs include the engine `lib/` tree, Aurora Lens, man page and
-  shell completions; `install.sh` accepts both `PREFIX=` and `--prefix`.
+- Batch jobs with the same stem from different folders now reserve unique
+  output names (`clip.mp4`, `clip-2.mp4`) instead of racing and losing a file;
+  outputs skipped because they already exist are reported correctly.
+- Container suffixes (`.webm`, `.opus`, `.m4a`) override preset defaults, and
+  container-locked presets reject incompatible suffixes before encoding.
+- Invalid scale/fps arguments, bad `--core`/`--probe` paths, empty outputs and
+  failed jobs now exit non-zero with an actionable message.
+- `aurora lens` works from extracted `bin/` trees and installed prefixes;
+  `aurora lens doctor` no longer fails on an empty probe result.
+
+### Licensing
+
+- FFmpeg attribution and corresponding-source offer updated for the 9.1.git
+  engine, its `lib/` closure, and the optional VMAF companion.
 
 ### Verification
 
-- Release gate: 42/42 checks pass (0 fail/warn/skip), benchmark 2 better /
-  0 worse, average 0.886x size at matched VMAF.
+- 25/25 engine e2e checks, 13/13 CLI unit tests, and 17/17 release checks
+  (17/17 conformance) against engine `7ed05c35…`; clean-prefix install,
+  `doctor`, and Lens VMAF fallback verified.
 
 ## 1.0.0 "Polar Light" — 2026-12-02
 

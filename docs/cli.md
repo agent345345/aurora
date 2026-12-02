@@ -17,7 +17,7 @@ Progress goes to stderr so it never contaminates machine-readable output.
 | `--json` | Newline-delimited JSON events on stdout |
 | `-q`, `--quiet` | Suppress non-error output |
 | `-h`, `--help` | Help for the program or a subcommand |
-| `--version` | Print `aurora 1.0.0 (Aurora Media Engine)` |
+| `--version` | Print `aurora 1.1.0 (Aurora Media Engine)` |
 
 Global options may be given before or after the subcommand.
 
@@ -153,7 +153,7 @@ text output:
 
 ```text
 Aurora Media Engine doctor
-  aurora    1.0.0
+  aurora    1.1.0
   [ok] aurora-core found        /usr/local/bin/aurora-core
   [ok] aurora-probe found       /usr/local/bin/aurora-probe
   [ok] encoder libx264          available

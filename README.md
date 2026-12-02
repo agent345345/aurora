@@ -42,13 +42,13 @@ sudo ./install.sh               # /usr/local
 aurora doctor
 ```
 
-The release bundles the default engine and a VMAF companion:
+The release bundles one source-built default engine plus a VMAF companion:
 
 - **`aurora-core`** — the default release engine: a full-codec Aurora/FFmpeg
   build (H.264/H.265/VP9/AV1/Opus/MP3 and the usual filter set). This is what
   `web`, `web-4k`, `mobile` and `social` use.
-- **`aurora-measure`** — an optional VMAF-capable companion used by Aurora
-  Lens for quality measurement when the default engine has no `libvmaf`.
+- **`aurora-measure`** — a static VMAF-capable companion used by Aurora Lens
+  for quality measurement because the default engine has no `libvmaf`.
 
 Engine builds that link codecs dynamically ship a `lib/` directory. Keep it
 next to the binaries; `install.sh` installs it under `$PREFIX/bin/lib`.

@@ -1,0 +1,1528 @@
+#!/usr/bin/env python3
+# Aurora Media Engine — smart command-line front-end.
+# Copyright (c) 2026 Aurora contributors. Licensed GPL-3.0-or-later.
+#
+# Aurora is an independent front-end for the FFmpeg engine. FFmpeg is
+# Copyright (c) 2000-2026 the FFmpeg developers and is licensed under the
+# GPL (see NOTICE and COPYING.GPLv3). Aurora is not affiliated with the
+# FFmpeg project.
+
+"""aurora — a smarter way to work with video and audio.
+
+Aurora wraps a full FFmpeg engine with sensible defaults, a readable probe,
+live progress with ETA, and presets that do the right thing. Raw ffmpeg is
+still there when you need it: `aurora plan ...` prints the exact command.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+APP = "aurora"
+VERSION = "1.0.0"
+CODENAME = "Northern Lights"
+DEFAULT_ENGINE = "aurora-engine"
+
+# --------------------------------------------------------------------------
+# terminal output
+# --------------------------------------------------------------------------
+
+def _color_ok() -> bool:
+    return sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def _c(code: str, text: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if _color_ok() else text
+
+
+def bold(t): return _c("1", t)
+def dim(t): return _c("2", t)
+def green(t): return _c("32", t)
+def yellow(t): return _c("33", t)
+def red(t): return _c("31", t)
+def cyan(t): return _c("36", t)
+
+
+class AuroraError(Exception):
+    """A user-facing error: printed without a traceback."""
+
+
+def warn(msg: str) -> None:
+    print(f"{yellow('warning:')} {msg}", file=sys.stderr)
+
+
+def die(msg: str, code: int = 1) -> "NoReturn":  # type: ignore[name-defined]
+    print(f"{red('error:')} {msg}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+# --------------------------------------------------------------------------
+# formatting
+# --------------------------------------------------------------------------
+
+def fmt_duration(sec: float | None) -> str:
+    if sec is None or not math.isfinite(sec) or sec < 0:
+        return "—"
+    sec = float(sec)
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = sec % 60
+    if h:
+        return f"{h}:{m:02d}:{s:05.2f}" if s % 1 else f"{h}:{m:02d}:{int(s):02d}"
+    if m:
+        return f"{m}:{s:05.2f}"
+    return f"{s:.2f}s"
+
+
+def fmt_size(n: float | int | None) -> str:
+    if n is None:
+        return "—"
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1000 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000.0
+    return f"{n:.1f} TB"
+
+
+def fmt_bitrate(bps: float | int | str | None) -> str:
+    if not bps:
+        return "—"
+    try:
+        bps = float(bps)
+    except (TypeError, ValueError):
+        return "—"
+    return f"{bps / 1e6:.2f} Mb/s" if bps >= 1e6 else f"{bps / 1e3:.0f} kb/s"
+
+
+def fmt_fps(rate: str | None) -> str:
+    if not rate:
+        return "—"
+    try:
+        num, den = rate.split("/")
+        v = float(num) / float(den)
+    except (ValueError, ZeroDivisionError):
+        return "—"
+    if abs(v - round(v)) < 0.01:
+        return f"{int(round(v))}"
+    return f"{v:.2f}"
+
+
+def parse_time(text: str) -> float:
+    """Accept 12, 12.5, 0:12, 00:01:02.5."""
+    try:
+        parts = str(text).strip().split(":")
+        parts = [float(p) for p in parts]
+    except ValueError:
+        raise AuroraError(f"invalid time {text!r} (use seconds or HH:MM:SS.mmm)")
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    raise AuroraError(f"invalid time {text!r}")
+
+
+def parse_size(text: str) -> int:
+    m = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMgGtT]?)[bB]?\s*", str(text))
+    if not m:
+        raise AuroraError(f"invalid size {text!r} (try 25MB or 700M)")
+    n = float(m.group(1))
+    mult = {"": 1, "k": 1e3, "m": 1e6, "g": 1e9, "t": 1e12}[m.group(2).lower()]
+    return int(n * mult)
+
+
+# --------------------------------------------------------------------------
+# engine discovery
+# --------------------------------------------------------------------------
+
+def find_binary(kind: str, explicit: str | None = None) -> str:
+    """Locate the engine/probe. Order: --engine, env, bundled, PATH."""
+    if kind == "engine":
+        env = os.environ.get("AURORA_ENGINE")
+        names = ["aurora-core", "aurora-engine", "aurora", "ffmpeg"]
+    else:
+        env = os.environ.get("AURORA_PROBE")
+        names = ["aurora-probe", "aurora-probe", "ffprobe"]
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    if env:
+        candidates.append(env)
+    here = Path(__file__).resolve().parent
+    candidates += [str(here / "bin" / n) for n in names]
+    candidates += [str(here / n) for n in names]
+    candidates += [str(here.parent / "lib" / "aurora" / n) for n in names]
+    candidates += [str(Path("/usr/local/lib/aurora") / n) for n in names]
+    candidates += [str(Path("/usr/lib/aurora") / n) for n in names]
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+    self_path = Path(__file__).resolve()
+    for cand in candidates:
+        p = Path(cand).expanduser()
+        if p.is_file() and os.access(p, os.X_OK):
+            try:
+                if p.resolve() == self_path:
+                    continue
+            except OSError:
+                pass
+            return str(p)
+    return ""
+
+
+class Engine:
+    def __init__(self, path: str | None = None):
+        self.path = find_binary("engine", path)
+        if not self.path:
+            raise AuroraError(
+                "no media engine found. Install FFmpeg or set AURORA_ENGINE=/path/to/ffmpeg"
+            )
+        self._version: str | None = None
+        self._caps: dict | None = None
+
+    def version(self) -> str:
+        if self._version is None:
+            try:
+                out = subprocess.run(
+                    [self.path, "-hide_banner", "-version"],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self._version = out.stdout.splitlines()[0] if out.stdout else "unknown"
+            except (OSError, subprocess.SubprocessError):
+                self._version = "unknown"
+        return self._version
+
+    def capabilities(self) -> dict:
+        if self._caps is not None:
+            return self._caps
+
+        def grep(flag: str, needle: str) -> bool:
+            try:
+                out = subprocess.run(
+                    [self.path, "-hide_banner", flag],
+                    capture_output=True, text=True, timeout=30,
+                )
+                return needle in (out.stdout + out.stderr)
+            except (OSError, subprocess.SubprocessError):
+                return False
+
+        encoders = {}
+        try:
+            out = subprocess.run(
+                [self.path, "-hide_banner", "-encoders"],
+                capture_output=True, text=True, timeout=30,
+            ).stdout
+            encoders = out
+        except (OSError, subprocess.SubprocessError):
+            pass
+        has = lambda name: bool(re.search(rf"\b{name}\b", encoders)) if encoders else False
+        hw = []
+        try:
+            out = subprocess.run(
+                [self.path, "-hide_banner", "-hwaccels"],
+                capture_output=True, text=True, timeout=15,
+            ).stdout
+            hw = [ln.strip() for ln in out.splitlines()[1:] if ln.strip()]
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self._caps = {
+            "encoders": {n: has(n) for n in
+                         ("libx264", "libx265", "libvpx-vp9", "libaom-av1",
+                          "libsvtav1", "aac", "libmp3lame", "libopus", "flac")},
+            "hwaccels": hw,
+            "filters": {
+                "scale": grep("-filters", " scale "),
+                "palettegen": grep("-filters", " palettegen "),
+            },
+        }
+        return self._caps
+
+
+def probe_json(probe: str, path: str) -> dict:
+    try:
+        out = subprocess.run(
+            [probe, "-v", "error", "-print_format", "json",
+             "-show_format", "-show_streams", path],
+            capture_output=True, text=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise AuroraError(f"could not run probe: {e}")
+    if out.returncode != 0:
+        msg = out.stderr.strip().splitlines()
+        raise AuroraError(f"cannot read {path}: {msg[-1] if msg else 'unknown error'}")
+    try:
+        return json.loads(out.stdout or "{}")
+    except json.JSONDecodeError:
+        raise AuroraError(f"cannot read {path}: probe returned invalid data")
+
+
+def pick_streams(info: dict):
+    streams = info.get("streams", [])
+    video = next((s for s in streams if s.get("codec_type") == "video"
+                  and s.get("disposition", {}).get("attached_pic") != 1), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    subs = [s for s in streams if s.get("codec_type") == "subtitle"]
+    return video, audio, subs
+
+
+def media_duration(info: dict) -> float | None:
+    fmt = info.get("format", {})
+    for key in ("duration", "DURATION"):
+        try:
+            return float(fmt[key])
+        except (KeyError, TypeError, ValueError):
+            pass
+    for s in info.get("streams", []):
+        try:
+            return float(s["duration"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return None
+
+
+def _stream_bitrate(s: dict) -> float:
+    try:
+        return float(s.get("bit_rate") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def describe_stream(s: dict, kind: str) -> str:
+    if kind == "video":
+        codec = s.get("codec_name", "?") + (" " + s["profile"] if s.get("profile") else "")
+        size = f"{s.get('width', '?')}×{s.get('height', '?')}"
+        fps = fmt_fps(s.get("avg_frame_rate") or s.get("r_frame_rate"))
+        pix = s.get("pix_fmt") or ""
+        extra = f", {pix}" if pix else ""
+        if s.get("bit_rate"):
+            extra += f", {fmt_bitrate(_stream_bitrate(s))}"
+        hdr = s.get("color_transfer", "")
+        if hdr in ("smpte2084", "arib-std-b67"):
+            extra += ", HDR"
+        return f"{codec}, {size}, {fps} fps{extra}"
+    if kind == "audio":
+        codec = s.get("codec_name", "?")
+        ch = s.get("channels", "?")
+        layout = s.get("channel_layout") or (f"{ch} ch" if ch != "?" else "")
+        rate = s.get("sample_rate", "?")
+        extra = f", {fmt_bitrate(_stream_bitrate(s))}" if s.get("bit_rate") else ""
+        return f"{codec}, {rate} Hz, {layout}{extra}"
+    codec = s.get("codec_name", s.get("codec_tag_string", "?"))
+    lang = s.get("tags", {}).get("language", "")
+    return f"{codec}{', ' + lang if lang else ''}"
+
+
+# --------------------------------------------------------------------------
+# presets
+# --------------------------------------------------------------------------
+
+PRESETS: dict[str, dict] = {
+    "web": {
+        "desc": "H.264 + AAC in MP4, faststart — plays everywhere",
+        "video": ["-c:v", "libx264", "-preset", "medium", "-crf", "23",
+                  "-pix_fmt", "yuv420p"],
+        "audio": ["-c:a", "aac", "-b:a", "128k"],
+        "extra": ["-movflags", "+faststart"],
+        "ext": "mp4",
+    },
+    "web-hq": {
+        "desc": "High-quality H.264 (CRF 18), archive-ish web master",
+        "video": ["-c:v", "libx264", "-preset", "slow", "-crf", "18",
+                  "-pix_fmt", "yuv420p"],
+        "audio": ["-c:a", "aac", "-b:a", "192k"],
+        "extra": ["-movflags", "+faststart"],
+        "ext": "mp4",
+    },
+    "hevc": {
+        "desc": "H.265/HEVC + AAC — ~50% smaller at similar quality",
+        "video": ["-c:v", "libx265", "-preset", "medium", "-crf", "26",
+                  "-tag:v", "hvc1", "-pix_fmt", "yuv420p"],
+        "audio": ["-c:a", "aac", "-b:a", "128k"],
+        "extra": ["-movflags", "+faststart"],
+        "ext": "mp4",
+    },
+    "webm": {
+        "desc": "VP9 + Opus in WebM — open, streamable",
+        "video": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0",
+                  "-row-mt", "1", "-pix_fmt", "yuv420p"],
+        "audio": ["-c:a", "libopus", "-b:a", "96k"],
+        "extra": [],
+        "ext": "webm",
+    },
+    "mobile": {
+        "desc": "H.264 720p + AAC — small files for phones",
+        "video": ["-c:v", "libx264", "-preset", "medium", "-crf", "26",
+                  "-vf", "scale=-2:720", "-pix_fmt", "yuv420p"],
+        "audio": ["-c:a", "aac", "-b:a", "96k"],
+        "extra": ["-movflags", "+faststart"],
+        "ext": "mp4",
+    },
+    "social": {
+        "desc": "H.264 1080p + AAC — upload-ready",
+        "video": ["-c:v", "libx264", "-preset", "medium", "-crf", "20",
+                  "-vf", "scale=-2:1080", "-pix_fmt", "yuv420p"],
+        "audio": ["-c:a", "aac", "-b:a", "160k"],
+        "extra": ["-movflags", "+faststart"],
+        "ext": "mp4",
+    },
+    "archive": {
+        "desc": "High-quality H.264 + FLAC in Matroska",
+        "video": ["-c:v", "libx264", "-preset", "slow", "-crf", "16",
+                  "-pix_fmt", "yuv420p"],
+        "audio": ["-c:a", "flac"],
+        "extra": [],
+        "ext": "mkv",
+    },
+    "audio": {
+        "desc": "MP3 192 kb/s — audio only",
+        "video": None,
+        "audio": ["-c:a", "libmp3lame", "-b:a", "192k"],
+        "extra": [],
+        "ext": "mp3",
+    },
+}
+
+
+def preset_available(p: dict, engine: Engine) -> bool:
+    caps = engine.capabilities()["encoders"]
+    for token in (p.get("video") or []) + (p.get("audio") or []):
+        if token.startswith("lib") and token in caps and not caps[token]:
+            return False
+    return True
+
+
+# --------------------------------------------------------------------------
+# progress
+# --------------------------------------------------------------------------
+
+def run_engine(engine: Engine, args: list[str], duration: float | None,
+               label: str = "", quiet: bool = False, dry_run: bool = False) -> dict:
+    """Run the engine with a parsed progress stream. Returns stats."""
+    cmd = [engine.path, "-hide_banner", "-nostdin", "-loglevel", "error",
+           "-progress", "pipe:1", "-nostats"] + args
+    if dry_run:
+        print(shlex.join(cmd))
+        return {"command": cmd, "dry_run": True}
+    if not quiet:
+        pass  # progress line starts empty
+
+    errf = tempfile.NamedTemporaryFile(prefix="aurora-", suffix=".log", delete=False)
+    started = time.monotonic()
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=errf,
+            stdin=subprocess.DEVNULL, text=True, bufsize=1,
+        )
+        out_time = 0.0
+        speed = 1.0
+        last_draw = 0.0
+        width = 28
+        for line in proc.stdout:  # type: ignore[union-attr]
+            line = line.strip()
+            if not line or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            if key in ("out_time_us", "out_time_ms"):
+                try:
+                    # newer builds emit microseconds in both; ignore the
+                    # notoriously inconsistent out_time_ms unless it's sane.
+                    v = float(val) / 1_000_000
+                    if key == "out_time_us" or v > 0.5:
+                        out_time = max(out_time, v)
+                except ValueError:
+                    pass
+            elif key == "speed":
+                try:
+                    speed = float(val.rstrip("x"))
+                except ValueError:
+                    speed = 1.0
+            elif key in ("progress", "out_time") and not quiet:
+                if not sys.stdout.isatty():
+                    continue
+                now = time.monotonic()
+                if now - last_draw < 0.15 and key != "progress":
+                    continue
+                last_draw = now
+                if duration and duration > 0:
+                    frac = min(out_time / duration, 1.0)
+                    filled = int(width * frac)
+                    bar = "█" * filled + "░" * (width - filled)
+                    eta = (duration - out_time) / speed if speed > 0.05 else 0
+                    lineout = (f"\r  {label or 'working'} [{bar}] "
+                               f"{frac * 100:3.0f}%  {fmt_duration(out_time)}/"
+                               f"{fmt_duration(duration)}  {speed:.2f}x  "
+                               f"ETA {fmt_duration(max(eta, 0))}")
+                else:
+                    lineout = (f"\r  {label or 'working'} {fmt_duration(out_time)}  "
+                               f"{speed:.2f}x")
+                sys.stdout.write(lineout)
+                sys.stdout.flush()
+        proc.wait()
+        elapsed = time.monotonic() - started
+        if not quiet and sys.stdout.isatty():
+            sys.stdout.write("\r" + " " * 110 + "\r")
+            sys.stdout.flush()
+        if proc.returncode != 0:
+            errf.close()
+            log = Path(errf.name).read_text(errors="replace").strip()
+            tail = "\n".join(log.splitlines()[-12:])
+            raise AuroraError(f"engine failed (exit {proc.returncode})"
+                              + (f":\n{dim(tail)}" if tail else ""))
+        return {"elapsed": elapsed, "out_time": out_time, "speed": speed}
+    finally:
+        errf.close()
+        try:
+            os.unlink(errf.name)
+        except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------
+# command building
+# --------------------------------------------------------------------------
+
+VIDEO_EXT = {"mp4", "mkv", "webm", "mov", "avi", "ts", "m4v", "ogv"}
+AUDIO_EXT = {"mp3", "m4a", "aac", "opus", "ogg", "flac", "wav", "aiff"}
+
+
+def ext_of(path: str) -> str:
+    return Path(path).suffix.lower().lstrip(".")
+
+
+def even(n: int) -> int:
+    return n - (n % 2)
+
+
+def build_scale(scale: str | None, height: int | None = None) -> list[str]:
+    if not scale:
+        return []
+    s = str(scale).lower()
+    if re.fullmatch(r"\d{3,5}p?", s):
+        return ["-vf", f"scale=-2:{int(s.rstrip('p'))}"]
+    if re.fullmatch(r"\d{2,4}%", s):
+        return ["-vf", f"scale=trunc(iw*{int(s.rstrip('%'))}/100/2)*2:trunc(ih*{int(s.rstrip('%'))}/100/2)*2"]
+    if re.fullmatch(r"\d{2,5}x\d{2,5}", s):
+        return ["-vf", f"scale={s}"]
+    m = re.fullmatch(r"(\d{2,5})x(-2|\d{2,5})", s)
+    if m:
+        return ["-vf", f"scale={m.group(1)}:{m.group(2)}"]
+    if re.fullmatch(r"\d{2,5}", s):
+        return ["-vf", f"scale={int(s)}:-2"]
+    raise AuroraError(f"invalid scale {scale!r} (try 720p, 1280x720, 50%, 640)")
+
+
+def default_codecs(out_ext: str) -> tuple[list[str], list[str], list[str]]:
+    if out_ext in ("mp4", "mov", "m4v"):
+        return (["-c:v", "libx264", "-preset", "medium", "-crf", "23",
+                 "-pix_fmt", "yuv420p"],
+                ["-c:a", "aac", "-b:a", "128k"],
+                ["-movflags", "+faststart"])
+    if out_ext == "webm":
+        return (["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1"],
+                ["-c:a", "libopus", "-b:a", "96k"], [])
+    if out_ext == "mkv":
+        return (["-c:v", "libx264", "-preset", "medium", "-crf", "23"],
+                ["-c:a", "aac", "-b:a", "128k"], [])
+    if out_ext in ("mp3",):
+        return ([], ["-c:a", "libmp3lame", "-b:a", "192k"], [])
+    if out_ext in ("flac",):
+        return ([], ["-c:a", "flac"], [])
+    if out_ext in ("wav",):
+        return ([], ["-c:a", "pcm_s16le"], [])
+    if out_ext in ("opus", "ogg"):
+        return ([], ["-c:a", "libopus", "-b:a", "128k"], [])
+    return (["-c:v", "libx264", "-preset", "medium", "-crf", "23"],
+            ["-c:a", "aac", "-b:a", "128k"], [])
+
+
+def build_args(inp: str, out: str, opts: argparse.Namespace) -> list[str]:
+    info = probe_json(find_binary("probe", getattr(opts, "probe", None)), inp)
+    video, audio, _ = pick_streams(info)
+    out_ext = ext_of(out)
+    args: list[str] = []
+
+    start = getattr(opts, "start", None)
+    duration = getattr(opts, "duration", None)
+    end = getattr(opts, "end", None)
+    if start:
+        args += ["-ss", f"{parse_time(start):.3f}"]
+    args += ["-i", inp]
+    if end:
+        if start:
+            d = parse_time(end) - parse_time(start)
+        else:
+            d = parse_time(end)
+        if d <= 0:
+            raise AuroraError("--end must be after --start")
+        args += ["-t", f"{d:.3f}"]
+    elif duration:
+        args += ["-t", f"{parse_time(duration):.3f}"]
+
+    preset_name = getattr(opts, "preset", None)
+    preset = PRESETS.get(preset_name) if preset_name else None
+    if preset_name and preset is None:
+        raise AuroraError(f"unknown preset {preset_name!r}; see `aurora presets`")
+
+    # Reject codec/container combinations that the muxer cannot write, with a
+    # fix instead of FFmpeg's cryptic "Could not write header" error.
+    if preset_name and out_ext:
+        compatible = {
+            "web": {"mp4", "mov", "m4v", "mkv"},
+            "web-hq": {"mp4", "mov", "m4v", "mkv"},
+            "hevc": {"mp4", "mov", "m4v", "mkv"},
+            "mobile": {"mp4", "mov", "m4v", "mkv"},
+            "social": {"mp4", "mov", "m4v", "mkv"},
+            "webm": {"webm", "mkv"},
+            "archive": {"mkv"},
+            "audio": {"mp3"},
+        }.get(preset_name)
+        if compatible and out_ext not in compatible:
+            by_ext = {"mp4": "web", "m4v": "web", "mov": "web", "webm": "webm",
+                      "mkv": "archive", "mp3": "audio"}
+            suggestion = by_ext.get(out_ext)
+            hint = f"use --preset {suggestion}" if suggestion else f"choose a {sorted(compatible)[0]} output"
+            raise AuroraError(
+                f"preset {preset_name!r} cannot be written to .{out_ext} "
+                f"(supported: {', '.join(sorted(compatible))}); {hint} or change the output extension"
+            )
+
+    if getattr(opts, "copy", False):
+        args += ["-c", "copy"]
+        if out_ext in ("mp4", "mov"):
+            args += ["-movflags", "+faststart"]
+        args += [out]
+        return args
+
+    if preset:
+        pv = list(preset["video"] or [])
+        pa = list(preset["audio"] or [])
+        px = list(preset["extra"] or [])
+    else:
+        pv, pa, px = default_codecs(out_ext)
+
+    if video is None:
+        pv = []
+    if audio is None:
+        pa = []
+
+    # explicit overrides
+    vcodec = getattr(opts, "video_codec", None)
+    if vcodec:
+        pv = ["-c:v", vcodec]
+        if vcodec in ("libx264", "libx265") and getattr(opts, "crf", None) is None:
+            pv += ["-preset", "medium", "-crf", "23"]
+    acodec = getattr(opts, "audio_codec", None)
+    if acodec:
+        pa = ["-c:a", acodec]
+    crf = getattr(opts, "crf", None)
+    if crf is not None and pv:
+        pv = [x for x in pv if x != "-crf" and x != "-b:v"]
+        # insert before pix_fmt if present
+        try:
+            i = pv.index("-pix_fmt")
+            pv[i:i] = ["-crf", str(crf)]
+        except ValueError:
+            pv += ["-crf", str(crf)]
+    vbitrate = getattr(opts, "video_bitrate", None)
+    if vbitrate and pv:
+        pv = [x for x in pv if x != "-crf"] + ["-b:v", vbitrate]
+    abitrate = getattr(opts, "audio_bitrate", None)
+    if abitrate and pa:
+        pa = [x for x in pa if x != "-b:a"] + ["-b:a", abitrate]
+    if getattr(opts, "no_audio", False):
+        pa = []
+    if getattr(opts, "no_audio", False) or audio is None:
+        args += ["-an"]
+    if getattr(opts, "no_video", False) or video is None:
+        pv = []
+        args += ["-vn"]
+
+    filters: list[str] = []
+    scale = getattr(opts, "scale", None)
+    if scale:
+        sf = build_scale(scale)
+        if sf:
+            filters.append(sf[1])
+    fps = getattr(opts, "fps", None)
+    if fps:
+        filters.append(f"fps={fps}")
+    if getattr(opts, "speed", None):
+        factor = float(opts.speed)
+        if factor <= 0:
+            raise AuroraError("--speed must be positive")
+        filters.append(f"setpts=PTS/{factor}")
+        # chain atempo for factors outside 0.5..2.0
+        tempos = []
+        f = factor
+        while f > 2.0:
+            tempos.append(2.0)
+            f /= 2.0
+        while f < 0.5:
+            tempos.append(0.5)
+            f /= 0.5
+        tempos.append(f)
+        args += ["-af", ",".join(f"atempo={t:.6g}" for t in tempos)]
+    if filters:
+        # strip a preset's own -vf so ours wins
+        pv = _replace_vf(pv, filters)
+
+    args += pv + pa + px
+
+    # keep subtitles when the container supports copying them
+    subs = pick_streams(info)[2]
+    if subs and out_ext in ("mkv", "mp4", "mov"):
+        args += ["-map", "0", "-c:s", "mov_text" if out_ext in ("mp4", "mov") else "copy"]
+
+    if getattr(opts, "metadata", None):
+        for kv in opts.metadata:
+            if "=" not in kv:
+                raise AuroraError(f"invalid --metadata {kv!r} (expected key=value)")
+            args += ["-metadata", kv]
+
+    args += [out]
+    return args
+
+
+def _replace_vf(vargs: list[str], filters: list[str]) -> list[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(vargs):
+        if vargs[i] == "-vf":
+            i += 2
+            continue
+        out.append(vargs[i])
+        i += 1
+    out += ["-vf", ",".join(filters)]
+    return out
+
+
+def output_duration(inp: str, opts: argparse.Namespace) -> float | None:
+    info = probe_json(find_binary("probe", getattr(opts, "probe", None)), inp)
+    total = media_duration(info)
+    start = parse_time(opts.start) if getattr(opts, "start", None) else 0.0
+    if getattr(opts, "end", None):
+        return max(parse_time(opts.end) - start, 0)
+    if getattr(opts, "duration", None):
+        return parse_time(opts.duration)
+    if total is not None:
+        return max(total - start, 0)
+    return None
+
+
+def ensure_parent(path: str) -> None:
+    parent = Path(path).parent
+    if str(parent) not in ("", "."):
+        parent.mkdir(parents=True, exist_ok=True)
+
+
+def guard_output(out: str, yes: bool) -> None:
+    if Path(out).exists() and not yes:
+        raise AuroraError(f"{out} already exists (use -y to overwrite)")
+    ensure_parent(out)
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    probe = find_binary("probe", args.probe)
+    if not probe:
+        raise AuroraError("no probe binary found (set AURORA_PROBE or install ffprobe)")
+    data = probe_json(probe, args.input)
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    fmt = data.get("format", {})
+    video, audio, subs = pick_streams(data)
+    dur = media_duration(data)
+    print()
+    print(f"  {bold(Path(args.input).name)}")
+    bits = []
+    if fmt.get("format_long_name"):
+        bits.append(fmt["format_long_name"])
+    bits.append(fmt.get("format_name", "unknown"))
+    print(f"  {dim('container')}  {', '.join(bits)}")
+    if dur:
+        print(f"  {dim('duration')}   {fmt_duration(dur)}")
+    if fmt.get("size"):
+        print(f"  {dim('size')}       {fmt_size(fmt.get('size'))}")
+    if fmt.get("bit_rate"):
+        print(f"  {dim('bitrate')}    {fmt_bitrate(fmt.get('bit_rate'))}")
+    print()
+    if video:
+        print(f"  {dim('video')}      {describe_stream(video, 'video')}")
+    else:
+        print(f"  {dim('video')}      none")
+    if audio:
+        print(f"  {dim('audio')}      {describe_stream(audio, 'audio')}")
+    else:
+        print(f"  {dim('audio')}      none")
+    for i, s in enumerate(subs):
+        print(f"  {dim('subtitle')}   {describe_stream(s, 'subtitle')}")
+    if args.full:
+        print()
+        print(dim("  all streams:"))
+        for s in data.get("streams", []):
+            idx = s.get("index")
+            print(f"    #{idx} {s.get('codec_type')}: {describe_stream(s, s.get('codec_type'))}")
+    print()
+    return 0
+
+
+def cmd_convert(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    inp = args.input
+    if not Path(inp).exists():
+        raise AuroraError(f"input not found: {inp}")
+    out = args.output
+    if not ext_of(out):
+        out += "." + ((PRESETS.get(args.preset) or {}).get("ext") or ext_of(inp) or "mp4")
+        if args.verbose:
+            print(dim(f"  inferred output name: {out}"))
+    guard_output(out, args.yes)
+    if Path(inp).resolve() == Path(out).resolve():
+        raise AuroraError("input and output are the same file")
+    cmd = build_args(inp, out, args)
+    if args.dry_run:
+        print(shlex.join([eng.path] + cmd))
+        return 0
+    dur = output_duration(inp, args)
+    print(f"  {bold('transcoding')} {Path(inp).name} → {Path(out).name}")
+    print(f"  {dim('preset')}      {args.preset or 'auto (' + ext_of(out) + ')'}")
+    stats = run_engine(eng, cmd, dur, label="encode", quiet=args.quiet)
+    _report_result(out, stats, Path(inp).stat().st_size)
+    return 0
+
+
+def _report_result(out: str, stats: dict, in_size: int | None = None) -> None:
+    if not Path(out).exists():
+        raise AuroraError("engine reported success but no output was written")
+    size = Path(out).stat().st_size
+    elapsed = stats.get("elapsed", 0)
+    extra = ""
+    if in_size:
+        delta = (size / in_size - 1) * 100
+        extra = f", {delta:+.0f}% vs input"
+    print(f"  {green('done')}  {Path(out).name}  {fmt_size(size)}  "
+          f"in {elapsed:.1f}s{extra}")
+
+
+def cmd_smart(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    probe = find_binary("probe", args.probe)
+    inp = args.input
+    if not Path(inp).exists():
+        raise AuroraError(f"input not found: {inp}")
+    info = probe_json(probe, inp)
+    video, audio, _ = pick_streams(info)
+    dur = media_duration(info)
+    stem = Path(inp).stem
+    outdir = Path(args.output_dir or ".")
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    if args.target_size and dur:
+        out = str(outdir / f"{stem}.aurora.mp4")
+        guard_output(out, args.yes)
+        return _compress(inp, out, args.target_size, args, info, dur)
+
+    vcodec = video.get("codec_name") if video else None
+    efficient = vcodec in ("h264", "hevc", "av1", "vp9")
+    same_family = (ext_of(inp) in ("mp4", "mov") and vcodec in ("h264", "hevc"))
+    if efficient and not args.preset and (same_family or vcodec in ("h264", "hevc", "av1")):
+        out = str(outdir / f"{stem}.aurora.mp4")
+        if ext_of(inp) in ("mp4", "mov"):
+            out = str(outdir / f"{stem}.aurora.mp4")
+        guard_output(out, args.yes)
+        ns = argparse.Namespace(**vars(args))
+        ns.copy = True
+        ns.preset = None
+        cmd = build_args(inp, out, ns)
+        print(f"  {bold('smart')}  {vcodec} already efficient — remuxing without re-encoding")
+        stats = run_engine(eng, cmd, dur, label="remux", quiet=args.quiet)
+        _report_result(out, stats, Path(inp).stat().st_size)
+        return 0
+
+    height = int(video.get("height", 0)) if video else 0
+    if args.preset:
+        preset = args.preset
+    elif height >= 1440:
+        preset = "archive"
+    elif height >= 1080:
+        preset = "web-hq"
+    elif height and height <= 480:
+        preset = "web"
+    else:
+        preset = "web"
+    out = str(outdir / f"{stem}.aurora.{PRESETS[preset]['ext']}")
+    guard_output(out, args.yes)
+    ns = argparse.Namespace(**vars(args))
+    ns.preset = preset
+    cmd = build_args(inp, out, ns)
+    print(f"  {bold('smart')}  {vcodec or 'no video'} → {preset} "
+          f"({PRESETS[preset]['desc']})")
+    stats = run_engine(eng, cmd, dur, label="encode", quiet=args.quiet)
+    _report_result(out, stats, Path(inp).stat().st_size)
+    return 0
+
+
+def _compress(inp: str, out: str, target: str, args: argparse.Namespace,
+              info: dict | None = None, dur: float | None = None) -> int:
+    eng = Engine(args.engine)
+    probe = find_binary("probe", args.probe)
+    info = info or probe_json(probe, inp)
+    dur = dur or media_duration(info)
+    if not dur:
+        raise AuroraError("cannot determine duration — needed to hit a target size")
+    target_bytes = parse_size(target)
+    v, a, _ = pick_streams(info)
+
+    def _kbps(text) -> int:
+        t = str(text or "128k").strip().lower().rstrip("b")
+        if t.endswith("k"):
+            return int(float(t[:-1]))
+        if t.endswith("m"):
+            return int(float(t[:-1]) * 1000)
+        return int(float(t) / 1000)
+
+    audio_kbps = 0 if (args.no_audio or not a) else _kbps(args.audio_bitrate)
+    overhead = 0.94
+    video_bps = (target_bytes * 8 * overhead) / dur - audio_kbps * 1000
+    if video_bps < 50_000:
+        raise AuroraError(f"target {fmt_size(target_bytes)} is too small for {fmt_duration(dur)}")
+    guard_output(out, args.yes)
+    ext = ext_of(out) or "mp4"
+    codec = args.video_codec or ("libx265" if ext == "mp4" and False else "libx264")
+    passlog = tempfile.mkdtemp(prefix="aurora-pass-")
+    base = ["-i", inp, "-c:v", codec, "-b:v", f"{int(video_bps)}",
+            "-passlogfile", os.path.join(passlog, "aurora")]
+    if codec == "libx264":
+        base += ["-preset", "medium"]
+    if not args.no_audio and a:
+        base += ["-c:a", "aac", "-b:a", f"{audio_kbps}k"]
+    else:
+        base += ["-an"]
+    if ext in ("mp4", "mov"):
+        base += ["-movflags", "+faststart"]
+    print(f"  {bold('compress')} target {fmt_size(target_bytes)}  "
+          f"video {fmt_bitrate(int(video_bps))} + audio {audio_kbps} kb/s")
+    try:
+        run_engine(eng, ["-y"] + base + ["-pass", "1", "-an", "-f", "null", "/dev/null"],
+                   dur, label="pass 1/2", quiet=args.quiet)
+        stats = run_engine(eng, ["-y"] + base + ["-pass", "2", out],
+                           dur, label="pass 2/2", quiet=args.quiet)
+    finally:
+        shutil.rmtree(passlog, ignore_errors=True)
+    size = Path(out).stat().st_size
+    delta = (size / target_bytes - 1) * 100
+    print(f"  {green('done')}  {Path(out).name}  {fmt_size(size)}  "
+          f"(target {fmt_size(target_bytes)}, {delta:+.1f}%)")
+    if abs(delta) > 10:
+        warn("final size differs from the target by more than 10%")
+    return 0
+
+
+def cmd_compress(args: argparse.Namespace) -> int:
+    if not Path(args.input).exists():
+        raise AuroraError(f"input not found: {args.input}")
+    return _compress(args.input, args.output, args.size, args)
+
+
+def cmd_gif(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    inp, out = args.input, args.output
+    if not Path(inp).exists():
+        raise AuroraError(f"input not found: {inp}")
+    guard_output(out, args.yes)
+    probe = find_binary("probe", args.probe)
+    info = probe_json(probe, inp)
+    dur = media_duration(info)
+    filters = [f"fps={args.fps}"]
+    if args.width:
+        filters.append(f"scale={even(args.width)}:-1:flags=lanczos")
+    if args.start:
+        start = parse_time(args.start)
+        args.start = str(start)
+    chain = ",".join(filters)
+    vf = (f"{chain},split[s0][s1];[s0]palettegen=max_colors={args.colors}[p];"
+          f"[s1][p]paletteuse=dither={args.dither}")
+    cmd = []
+    if args.start:
+        cmd += ["-ss", args.start]
+    cmd += ["-i", inp]
+    if args.duration:
+        cmd += ["-t", args.duration]
+    elif args.end and args.start:
+        cmd += ["-t", str(max(parse_time(args.end) - parse_time(args.start), 0.01))]
+    cmd += ["-vf", vf, "-loop", "0", out]
+    print(f"  {bold('gif')}  {args.fps} fps, {args.colors} colors")
+    stats = run_engine(eng, cmd, parse_time(args.duration) if args.duration else dur,
+                       label="gif", quiet=args.quiet)
+    _report_result(out, stats, Path(inp).stat().st_size)
+    return 0
+
+
+def cmd_thumb(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    inp = args.input
+    if not Path(inp).exists():
+        raise AuroraError(f"input not found: {inp}")
+    probe = find_binary("probe", args.probe)
+    info = probe_json(probe, inp)
+    dur = media_duration(info)
+    prefix = args.output or (Path(inp).stem + "-thumb")
+    ensure_parent(prefix)
+    n = args.count
+
+    if args.scene:
+        vf = "select='gt(scene,0.30)',scale=480:-2"
+        cmd = ["-i", inp, "-vf", vf, "-vsync", "vfr", "-frames:v", str(n),
+               "-q:v", "3", f"{prefix}-%03d.jpg"]
+        print(f"  {bold('thumb')}  {n} scene-detected frames → {prefix}-NNN.jpg")
+        run_engine(eng, cmd, None, label="scan", quiet=args.quiet)
+    else:
+        if not dur:
+            raise AuroraError("cannot determine duration for even thumbnails")
+        from concurrent.futures import ThreadPoolExecutor
+        times = [dur * (i + 0.5) / n for i in range(n)]
+        def one(i_t):
+            i, t = i_t
+            out = f"{prefix}-{i + 1:03d}.jpg"
+            run_engine(eng, ["-ss", f"{t:.3f}", "-i", inp, "-frames:v", "1",
+                             "-q:v", "2", out], None, quiet=True)
+            return out
+        print(f"  {bold('thumb')}  {n} frames at even intervals")
+        with ThreadPoolExecutor(max_workers=min(3, os.cpu_count() or 2)) as pool:
+            for fut in as_completed([pool.submit(one, x) for x in enumerate(times)]):
+                fut.result()
+    made = sorted(glob.glob(f"{prefix}-*.jpg"))
+    for f in made:
+        print(f"  {green('✓')} {f}")
+    if not made:
+        raise AuroraError("no thumbnails were produced (is the video shorter than expected?)")
+    return 0
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    files: list[str] = []
+    for pattern in args.inputs:
+        files.extend(sorted(glob.glob(pattern)) if glob.has_magic(pattern) else [pattern])
+    files = [f for f in files if Path(f).is_file()]
+    if not files:
+        raise AuroraError("no input files matched")
+    outdir = Path(args.output_dir or "aurora-out")
+    outdir.mkdir(parents=True, exist_ok=True)
+    preset = PRESETS.get(args.preset)
+    if not preset:
+        raise AuroraError(f"unknown preset {args.preset!r}")
+    ext = preset["ext"]
+    jobs = [(f, str(outdir / (Path(f).stem + "." + ext))) for f in files]
+
+    def work(job):
+        f, out = job
+        if Path(out).exists() and args.resume:
+            return ("skip", f, out, 0)
+        if Path(out).exists() and not args.yes:
+            return ("exists", f, out, 0)
+        ns = argparse.Namespace(
+            engine=args.engine, probe=args.probe, preset=args.preset,
+            video_codec=None, audio_codec=None, crf=None, video_bitrate=None,
+            audio_bitrate=None, no_audio=args.no_audio, no_video=False,
+            scale=args.scale, fps=None, speed=None, copy=False, start=None,
+            duration=None, end=None, metadata=None, quiet=True, dry_run=False,
+        )
+        try:
+            cmd = build_args(f, out, ns)
+            dur = output_duration(f, ns)
+            run_engine(eng, cmd, dur, quiet=True)
+            return ("ok", f, out, Path(out).stat().st_size)
+        except Exception as e:  # noqa: BLE001 - report per-file failure
+            return ("fail", f, out, str(e))
+
+    workers = max(1, args.jobs or min(2, os.cpu_count() or 2))
+    print(f"  {bold('batch')} {len(files)} file(s) → {outdir}/  preset {args.preset}  "
+          f"workers {workers}")
+    counts = {"ok": 0, "skip": 0, "fail": 0, "exists": 0}
+    failures = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(work, j): j for j in jobs}
+        for fut in as_completed(futures):
+            status, f, out, meta = fut.result()
+            counts[status] += 1
+            name = Path(f).name
+            if status == "ok":
+                print(f"  {green('✓')} {name} → {Path(out).name}  {fmt_size(meta)}")
+            elif status == "skip":
+                print(f"  {dim('–')} {name}  {dim('already done')}")
+            elif status == "exists":
+                print(f"  {yellow('!')} {name}  {dim('exists, use -y')}")
+            else:
+                failures.append((name, meta))
+                print(f"  {red('✗')} {name}  {red(str(meta)[:160])}")
+    print(f"  {bold('summary')} {counts['ok']} ok, {counts['skip']} skipped, "
+          f"{counts['exists']} existing, {counts['fail']} failed")
+    return 1 if counts["fail"] else 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    probe = find_binary("probe", args.probe)
+    caps = eng.capabilities()
+    report = {
+        "aurora": VERSION,
+        "codename": CODENAME,
+        "engine_path": eng.path,
+        "engine_version": eng.version(),
+        "probe_path": probe or None,
+        "encoders": caps["encoders"],
+        "hwaccels": caps["hwaccels"],
+        "filters": caps["filters"],
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0 if probe else 1
+    print()
+    print(f"  {bold('Aurora')} {VERSION} ({CODENAME})")
+    print(f"  {dim('engine')}    {eng.version()}")
+    print(f"  {dim('path')}      {eng.path}")
+    print(f"  {dim('probe')}     {'ok — ' + probe if probe else red('missing')}")
+    enc = "  ".join(f"{'✓' if ok else '✗'} {name}" for name, ok in caps["encoders"].items())
+    print(f"  {dim('encoders')}  {enc}")
+    hw = ", ".join(caps["hwaccels"][:8]) or "none"
+    print(f"  {dim('hwaccels')}  {hw}")
+    print(f"  {dim('filters')}   scale {'✓' if caps['filters']['scale'] else '✗'}  "
+          f"palettegen {'✓' if caps['filters']['palettegen'] else '✗'}")
+    writable = os.access(Path.cwd(), os.W_OK)
+    print(f"  {dim('workspace')} {Path.cwd()} {'✓ writable' if writable else '✗ read-only'}")
+    print()
+    if not probe:
+        warn("probe is required for smart mode; install ffprobe or set AURORA_PROBE")
+        return 1
+    return 0
+
+
+def cmd_presets(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    caps = eng.capabilities()["encoders"]
+    print()
+    print(f"  {'name':<10} {'container':<10} description")
+    print(f"  {dim('─' * 66)}")
+    for name, p in PRESETS.items():
+        ok = preset_available(p, eng)
+        mark = "" if ok else dim("  (codec unavailable)")
+        print(f"  {cyan(name):<18} {p['ext']:<10} {p['desc']}{mark}")
+    print()
+    print(f"  {dim('usage:')} aurora convert input.mp4 output.mp4 -p web")
+    print()
+    return 0
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    args.dry_run = False
+    if not Path(args.input).exists():
+        raise AuroraError(f"input not found: {args.input}")
+    out = args.output
+    if not ext_of(out):
+        out += "." + ((PRESETS.get(args.preset) or {}).get("ext") or ext_of(args.input) or "mp4")
+    cmd = build_args(args.input, out, args)
+    print()
+    print(f"  {bold('aurora plan')}  {Path(args.input).name} → {out}")
+    print()
+    print(f"  {dim('$')} {shlex.join([eng.path] + cmd)}")
+    print()
+    if args.explain:
+        print(dim("  what the flags do:"))
+        ex = {
+            "-c:v": "video codec", "-c:a": "audio codec", "-crf": "constant quality (lower = better/bigger)",
+            "-b:v": "video bitrate", "-preset": "encoder speed/efficiency trade-off",
+            "-pix_fmt": "pixel format; yuv420p is maximally compatible",
+            "-vf": "video filters (scale/fps/etc.)", "-af": "audio filters",
+            "-movflags +faststart": "move moov atom to front for instant web playback",
+            "-map": "stream selection", "-ss": "seek position", "-t": "duration",
+            "-an": "drop audio", "-vn": "drop video",
+        }
+        for k, v in ex.items():
+            if any(k.split()[0] in c for c in cmd):
+                print(f"    {cyan(k):<22} {v}")
+        print()
+    return 0
+
+
+def cmd_cut(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    inp, out = args.input, args.output
+    if not Path(inp).exists():
+        raise AuroraError(f"input not found: {inp}")
+    guard_output(out, args.yes)
+    cmd = ["-ss", str(parse_time(args.start)), "-i", inp]
+    if args.end:
+        d = parse_time(args.end) - parse_time(args.start)
+        if d <= 0:
+            raise AuroraError("--end must be after --start")
+        cmd += ["-t", f"{d:.3f}"]
+    elif args.duration:
+        cmd += ["-t", str(parse_time(args.duration))]
+    if args.copy:
+        cmd += ["-c", "copy", "-avoid_negative_ts", "make_zero"]
+    else:
+        cmd += ["-c:v", args.video_codec or "libx264", "-crf", str(args.crf),
+                "-preset", "medium", "-c:a", args.audio_codec or "aac", "-b:a", "128k"]
+    cmd += [out]
+    print(f"  {bold('cut')}  {args.start} → {args.end or 'end'} "
+          f"({'stream copy, keyframe-accurate' if args.copy else 're-encode, frame-accurate'})")
+    stats = run_engine(eng, cmd, None, label="cut", quiet=args.quiet)
+    _report_result(out, stats, Path(inp).stat().st_size)
+    return 0
+
+
+def cmd_audio(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    inp, out = args.input, args.output
+    if not Path(inp).exists():
+        raise AuroraError(f"input not found: {inp}")
+    guard_output(out, args.yes)
+    acodec = args.codec
+    if not acodec:
+        acodec = {"mp3": "libmp3lame", "m4a": "aac", "aac": "aac",
+                  "opus": "libopus", "ogg": "libopus", "flac": "flac",
+                  "wav": "pcm_s16le"}.get(ext_of(out), "aac")
+    cmd = ["-i", inp, "-vn", "-c:a", acodec]
+    if args.bitrate and acodec not in ("flac", "pcm_s16le"):
+        cmd += ["-b:a", args.bitrate]
+    if args.channels:
+        cmd += ["-ac", str(args.channels)]
+    if args.sample_rate:
+        cmd += ["-ar", str(args.sample_rate)]
+    cmd += [out]
+    print(f"  {bold('audio')}  {acodec} → {Path(out).name}")
+    stats = run_engine(eng, cmd, None, label="audio", quiet=args.quiet)
+    _report_result(out, stats, Path(inp).stat().st_size)
+    return 0
+
+
+def cmd_frame(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    inp = args.input
+    if not Path(inp).exists():
+        raise AuroraError(f"input not found: {inp}")
+    out = args.output or (Path(inp).stem + ".jpg")
+    guard_output(out, args.yes)
+    t = parse_time(args.time)
+    cmd = ["-ss", f"{t:.3f}", "-i", inp, "-frames:v", "1", "-q:v", str(args.quality)]
+    if args.width:
+        cmd += ["-vf", f"scale={even(args.width)}:-2"]
+    cmd += [out]
+    print(f"  {bold('frame')}  at {fmt_duration(t)} → {out}")
+    run_engine(eng, cmd, None, label="frame", quiet=args.quiet)
+    print(f"  {green('done')}  {out}  {fmt_size(Path(out).stat().st_size)}")
+    return 0
+
+
+def cmd_speed(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    inp, out = args.input, args.output
+    if not Path(inp).exists():
+        raise AuroraError(f"input not found: {inp}")
+    guard_output(out, args.yes)
+    factor = args.factor
+    if factor <= 0:
+        raise AuroraError("--factor must be positive")
+    tempos = []
+    f = factor
+    while f > 2.0:
+        tempos.append(2.0); f /= 2.0
+    while f < 0.5:
+        tempos.append(0.5); f /= 0.5
+    tempos.append(f)
+    af = ",".join(f"atempo={t:.6g}" for t in tempos)
+    cmd = ["-i", inp, "-vf", f"setpts=PTS/{factor}", "-af", af,
+           "-c:v", args.video_codec or "libx264", "-crf", "23",
+           "-preset", "medium", "-c:a", "aac", "-b:a", "128k", out]
+    print(f"  {bold('speed')}  {factor}×  ({'faster' if factor > 1 else 'slower'})")
+    stats = run_engine(eng, cmd, None, label="speed", quiet=args.quiet)
+    _report_result(out, stats, Path(inp).stat().st_size)
+    return 0
+
+
+def cmd_join(args: argparse.Namespace) -> int:
+    """Join image-sequence or multiple videos? Keep simple: concat list."""
+    eng = Engine(args.engine)
+    out = args.output
+    guard_output(out, args.yes)
+    listfile = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+    try:
+        for f in args.inputs:
+            p = Path(f).resolve()
+            if not p.exists():
+                raise AuroraError(f"input not found: {f}")
+            listfile.write(f"file '{p.as_posix()}'\n")
+        listfile.close()
+        cmd = ["-f", "concat", "-safe", "0", "-i", listfile.name]
+        if args.copy:
+            cmd += ["-c", "copy"]
+        else:
+            cmd += ["-c:v", "libx264", "-crf", "20", "-preset", "medium",
+                    "-c:a", "aac", "-b:a", "128k"]
+        cmd += [out]
+        print(f"  {bold('join')}  {len(args.inputs)} clips → {out}"
+              f" ({'stream copy' if args.copy else 're-encode'})")
+        stats = run_engine(eng, cmd, None, label="join", quiet=args.quiet)
+        _report_result(out, stats, None)
+    finally:
+        try:
+            os.unlink(listfile.name)
+        except OSError:
+            pass
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """Drop-in passthrough: everything after `aurora run` goes to the engine."""
+    eng = Engine(getattr(args, "engine", None))
+    argv = list(getattr(args, "engine_args", []) or [])
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        raise AuroraError("nothing to run; try: aurora run -i input.mp4 output.mkv")
+    if os.environ.get("AURORA_VERBOSE"):
+        print(shlex.join([eng.path] + argv), file=sys.stderr)
+    return subprocess.call([eng.path] + argv)
+
+
+def cmd_version(args: argparse.Namespace) -> int:
+    eng = Engine(args.engine)
+    print(f"{APP} {VERSION} ({CODENAME})")
+    print(f"engine: {eng.version()}")
+    print("Aurora is an independent front-end; media engine by the FFmpeg project (GPL).")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# argument parsing
+# --------------------------------------------------------------------------
+
+def add_common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--engine", metavar="PATH", help="engine binary to use")
+    p.add_argument("--probe", metavar="PATH", help="probe binary to use")
+    p.add_argument("-q", "--quiet", action="store_true", help="suppress progress output")
+    p.add_argument("-v", "--verbose", action="store_true", help="more detail")
+    p.add_argument("--dry-run", action="store_true", help="print the engine command and exit")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog=APP,
+        description=f"{APP} {VERSION} — a smarter media engine front-end.",
+        epilog="Presets: " + ", ".join(PRESETS) + ". Run `aurora presets` for details.",
+    )
+    p.add_argument("--version", action="version", version=f"{APP} {VERSION} ({CODENAME})")
+    sub = p.add_subparsers(dest="command", metavar="<command>")
+
+    def cmd(name, help_text):
+        sp = sub.add_parser(name, help=help_text, description=help_text)
+        add_common(sp)
+        return sp
+
+    sp = cmd("probe", "show a readable summary of a media file")
+    sp.add_argument("input")
+    sp.add_argument("--json", action="store_true", help="emit raw ffprobe JSON")
+    sp.add_argument("--full", action="store_true", help="list every stream")
+    sp.set_defaults(func=cmd_probe)
+
+    sp = cmd("convert", "transcode a file using a preset or explicit codecs")
+    sp.add_argument("input")
+    sp.add_argument("output")
+    sp.add_argument("-p", "--preset", help="encoding preset (see `aurora presets`)")
+    sp.add_argument("--video-codec", help="override video codec")
+    sp.add_argument("--audio-codec", help="override audio codec")
+    sp.add_argument("--crf", type=int, help="constant-quality value (lower = better)")
+    sp.add_argument("--video-bitrate", help="video bitrate, e.g. 4M")
+    sp.add_argument("--audio-bitrate", help="audio bitrate, e.g. 128k")
+    sp.add_argument("--scale", help="720p, 1280x720, 50%%, or 640")
+    sp.add_argument("--fps", help="output frame rate")
+    sp.add_argument("--no-audio", action="store_true")
+    sp.add_argument("--no-video", action="store_true")
+    sp.add_argument("--start", help="start time (seconds or HH:MM:SS)")
+    sp.add_argument("--duration", help="duration to encode")
+    sp.add_argument("--end", help="end time")
+    sp.add_argument("--metadata", action="append", metavar="KEY=VALUE")
+    sp.add_argument("--copy", action="store_true", help="stream copy, no re-encode")
+    sp.add_argument("-y", "--yes", action="store_true", help="overwrite output")
+    sp.set_defaults(func=cmd_convert)
+
+    sp = cmd("smart", "one-shot: remux if efficient, otherwise pick the best preset")
+    sp.add_argument("input")
+    sp.add_argument("-o", "--output-dir", help="output directory (default: .)")
+    sp.add_argument("-p", "--preset", help="force a preset")
+    sp.add_argument("--target-size", help="target file size, e.g. 25MB")
+    sp.add_argument("--audio-bitrate", default="128k")
+    sp.add_argument("--no-audio", action="store_true")
+    sp.add_argument("--scale", help="optional resize")
+    sp.add_argument("-y", "--yes", action="store_true", help="overwrite output")
+    sp.set_defaults(func=cmd_smart)
+
+    sp = cmd("compress", "hit a target file size with two-pass encoding")
+    sp.add_argument("input")
+    sp.add_argument("output")
+    sp.add_argument("--size", required=True, help="target size, e.g. 25MB")
+    sp.add_argument("--video-codec", default="libx264")
+    sp.add_argument("--audio-bitrate", default="128k")
+    sp.add_argument("--no-audio", action="store_true")
+    sp.add_argument("-y", "--yes", action="store_true")
+    sp.set_defaults(func=cmd_compress)
+
+    sp = cmd("gif", "make a high-quality GIF with an optimized palette")
+    sp.add_argument("input")
+    sp.add_argument("output")
+    sp.add_argument("--fps", type=int, default=12)
+    sp.add_argument("--width", type=int, default=640)
+    sp.add_argument("--colors", type=int, default=256)
+    sp.add_argument("--dither", default="bayer", choices=("bayer", "sierra2_4a", "none"))
+    sp.add_argument("--start")
+    sp.add_argument("--duration")
+    sp.add_argument("--end")
+    sp.add_argument("-y", "--yes", action="store_true")
+    sp.set_defaults(func=cmd_gif)
+
+    sp = cmd("thumb", "extract evenly spaced or scene-detected thumbnails")
+    sp.add_argument("input")
+    sp.add_argument("-n", "--count", type=int, default=6)
+    sp.add_argument("-o", "--output", help="output prefix")
+    sp.add_argument("--scene", action="store_true", help="pick scene changes instead of intervals")
+    sp.set_defaults(func=cmd_thumb)
+
+    sp = cmd("batch", "transcode many files in parallel, with resume")
+    sp.add_argument("inputs", nargs="+", help="files or glob patterns")
+    sp.add_argument("-p", "--preset", default="web")
+    sp.add_argument("-o", "--output-dir", default="aurora-out")
+    sp.add_argument("-j", "--jobs", type=int, help="parallel workers (default: 2)")
+    sp.add_argument("--resume", action="store_true", help="skip outputs that already exist")
+    sp.add_argument("--scale", help="resize outputs")
+    sp.add_argument("--no-audio", action="store_true")
+    sp.add_argument("-y", "--yes", action="store_true", help="overwrite outputs")
+    sp.set_defaults(func=cmd_batch)
+
+    sp = cmd("doctor", "check the engine, codecs, filters and workspace")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_doctor)
+
+    cmd("presets", "list built-in presets and whether their codecs are available").set_defaults(
+        func=cmd_presets)
+
+    sp = cmd("plan", "show the exact engine command Aurora would run")
+    sp.add_argument("input")
+    sp.add_argument("output")
+    sp.add_argument("-p", "--preset")
+    sp.add_argument("--video-codec"); sp.add_argument("--audio-codec")
+    sp.add_argument("--crf", type=int); sp.add_argument("--video-bitrate")
+    sp.add_argument("--audio-bitrate"); sp.add_argument("--scale")
+    sp.add_argument("--fps"); sp.add_argument("--no-audio", action="store_true")
+    sp.add_argument("--no-video", action="store_true")
+    sp.add_argument("--start"); sp.add_argument("--duration"); sp.add_argument("--end")
+    sp.add_argument("--metadata", action="append"); sp.add_argument("--copy", action="store_true")
+    sp.add_argument("--explain", action="store_true", help="explain the flags in plain English")
+    sp.set_defaults(func=cmd_plan, yes=False)
+
+    sp = cmd("cut", "trim a clip, frame-accurate or fast stream copy")
+    sp.add_argument("input"); sp.add_argument("output")
+    sp.add_argument("--start", required=True); sp.add_argument("--end")
+    sp.add_argument("--duration")
+    sp.add_argument("--copy", action="store_true", help="fast, keyframe-accurate")
+    sp.add_argument("--video-codec"); sp.add_argument("--audio-codec")
+    sp.add_argument("--crf", type=int, default=20)
+    sp.add_argument("-y", "--yes", action="store_true")
+    sp.set_defaults(func=cmd_cut)
+
+    sp = cmd("audio", "extract or convert the audio track")
+    sp.add_argument("input"); sp.add_argument("output")
+    sp.add_argument("--codec"); sp.add_argument("--bitrate")
+    sp.add_argument("--channels", type=int); sp.add_argument("--sample-rate", type=int)
+    sp.add_argument("-y", "--yes", action="store_true")
+    sp.set_defaults(func=cmd_audio)
+
+    sp = cmd("frame", "extract a single frame as an image")
+    sp.add_argument("input"); sp.add_argument("output", nargs="?")
+    sp.add_argument("-t", "--time", default="0")
+    sp.add_argument("--width", type=int)
+    sp.add_argument("-Q", "--quality", type=int, default=2)
+    sp.add_argument("-y", "--yes", action="store_true")
+    sp.set_defaults(func=cmd_frame)
+
+    sp = cmd("speed", "speed up or slow down video and audio together")
+    sp.add_argument("input"); sp.add_argument("output")
+    sp.add_argument("--factor", type=float, required=True)
+    sp.add_argument("--video-codec")
+    sp.add_argument("-y", "--yes", action="store_true")
+    sp.set_defaults(func=cmd_speed)
+
+    sp = cmd("join", "concatenate clips in order")
+    sp.add_argument("inputs", nargs="+")
+    sp.add_argument("-o", "--output", required=True)
+    sp.add_argument("--copy", action="store_true", help="stream copy if clips match")
+    sp.add_argument("-y", "--yes", action="store_true")
+    sp.set_defaults(func=cmd_join)
+
+    sp = cmd("run", "pass arguments straight to the media engine")
+    sp.add_argument("engine_args", nargs=argparse.REMAINDER,
+                    help="FFmpeg arguments (use -- before them if they start with -)")
+    sp.set_defaults(func=cmd_run, yes=False)
+
+    cmd("version", "print version and engine information").set_defaults(func=cmd_version)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    # `run` is a true drop-in: bypass argparse so every engine flag, including
+    # leading ones such as -i/-y, is passed through untouched.
+    if argv and argv[0] == "run":
+        rest = list(argv[1:])
+        if rest and rest[0] == "--":
+            rest = rest[1:]
+        if not rest or rest[0] in ("-h", "--help"):
+            print("usage: aurora run [--] <ffmpeg arguments>")
+            print("example: aurora run -i input.mp4 -c:v libx264 output.mp4")
+            return 0
+        try:
+            return cmd_run(argparse.Namespace(engine=None, engine_args=rest))
+        except AuroraError as e:
+            print(f"{red('error:')} {e}", file=sys.stderr)
+            return 1
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "command", None):
+        parser.print_help()
+        return 0
+    try:
+        return int(args.func(args) or 0)
+    except AuroraError as e:
+        print(f"{red('error:')} {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\ninterrupted", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

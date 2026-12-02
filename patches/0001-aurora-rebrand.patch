@@ -1,0 +1,55 @@
+diff --git a/fftools/ffmpeg.c b/fftools/ffmpeg.c
+index 186b549..6c32ada 100644
+--- a/fftools/ffmpeg.c
++++ b/fftools/ffmpeg.c
+@@ -86,7 +86,7 @@
+ #include "ffmpeg_utils.h"
+ #include "graph/graphprint.h"
+ 
+-const char program_name[] = "ffmpeg";
++const char program_name[] = "aurora-core";
+ const int program_birth_year = 2000;
+ 
+ FILE *vstats_file;
+diff --git a/fftools/ffprobe.c b/fftools/ffprobe.c
+index 0f71c3e..dfc1639 100644
+--- a/fftools/ffprobe.c
++++ b/fftools/ffprobe.c
+@@ -91,7 +91,7 @@ typedef struct InputFile {
+     int       nb_streams;
+ } InputFile;
+ 
+-const char program_name[] = "ffprobe";
++const char program_name[] = "aurora-probe";
+ const int program_birth_year = 2007;
+ 
+ static int do_analyze_frames = 0;
+diff --git a/fftools/opt_common.c b/fftools/opt_common.c
+index 572cc56..5837d25 100644
+--- a/fftools/opt_common.c
++++ b/fftools/opt_common.c
+@@ -40,6 +40,8 @@
+ #include "libavutil/pixdesc.h"
+ #include "libavutil/version.h"
+ 
++#define AURORA_VERSION "1.0.0"
++
+ #include "libavcodec/avcodec.h"
+ #include "libavcodec/bsf.h"
+ #include "libavcodec/codec.h"
+@@ -201,11 +203,14 @@ static void print_program_info(int flags, int level)
+ {
+     const char *indent = flags & INDENT? "  " : "";
+ 
+-    av_log(NULL, level, "%s version %s", program_name, FFMPEG_VERSION);
++    av_log(NULL, level, "%s version %s (Aurora Media Engine %s)",
++           program_name, FFMPEG_VERSION, AURORA_VERSION);
+     if (flags & SHOW_COPYRIGHT)
+         av_log(NULL, level, " Copyright (c) %d-%d the FFmpeg developers",
+                program_birth_year, CONFIG_THIS_YEAR);
+     av_log(NULL, level, "\n");
++    if (flags & SHOW_COPYRIGHT)
++        av_log(NULL, level, "%sAurora Media Engine - media, illuminated. Based on FFmpeg (see NOTICE).\n", indent);
+     av_log(NULL, level, "%sbuilt with %s\n", indent, CC_IDENT);
+ 
+     av_log(NULL, level, "%sconfiguration: %s\n", indent, FFMPEG_CONFIGURATION);

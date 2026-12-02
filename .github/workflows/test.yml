@@ -1,0 +1,25 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch a full-featured FFmpeg engine
+        run: |
+          curl -fsSL -o /tmp/ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+          tar -xJf /tmp/ffmpeg.tar.xz -C /tmp
+          d=$(find /tmp -maxdepth 1 -type d -name 'ffmpeg-*-static' | head -1)
+          mkdir -p lib/aurora
+          cp "$d/ffmpeg" lib/aurora/aurora-core
+          cp "$d/ffprobe" lib/aurora/aurora-probe
+          chmod +x lib/aurora/aurora-core lib/aurora/aurora-probe
+      - name: Run end-to-end tests
+        run: python3 -m unittest discover -s tests -v

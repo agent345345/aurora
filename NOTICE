@@ -1,0 +1,24 @@
+Aurora Media Engine
+===================
+
+Copyright (c) 2026 Aurora Media Engine contributors.
+
+Aurora Media Engine is an independent, rebranded distribution and user
+experience layer built on top of FFmpeg. It is not affiliated with or
+endorsed by the FFmpeg project.
+
+This distribution includes software from the FFmpeg project:
+  https://ffmpeg.org/
+  Copyright (c) 2000-2026 the FFmpeg developers
+  Licensed under the GNU Lesser General Public License (LGPL) v2.1 or
+  later, and optionally the GNU General Public License (GPL) v2 or later
+  when GPL-only components are enabled.
+
+Prebuilt engine builds are GPLv3 when they enable GPL-licensed
+components (for example x264/x265). Corresponding source is available
+at https://github.com/FFmpeg/FFmpeg; Aurora-specific patches are
+published alongside this notice.
+
+Aurora's own code is licensed under GPL-3.0-or-later unless a file
+states otherwise. "FFmpeg" is a trademark of the FFmpeg project.
+"Aurora Media Engine" is an independent product name.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build a source-branded Aurora engine from FFmpeg.
-# Usage: ./packaging/build-engine.sh /path/to/ffmpeg-source
+# Usage: sh packaging/build-engine.sh /path/to/ffmpeg-source
 set -eu
 src=${1:?usage: build-engine.sh /path/to/ffmpeg-source}
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

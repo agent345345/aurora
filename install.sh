@@ -14,6 +14,11 @@ if [ "$(id -u)" -ne 0 ] && [ "$PREFIX" = "/usr/local" ]; then
     exit 1
 fi
 
+if [ ! -x "$here/lib/aurora/aurora-core" ]; then
+    echo "No bundled engine found; fetching one..."
+    sh "$here/packaging/fetch-engine.sh"
+fi
+
 install -d "$DESTDIR$PREFIX/bin" \
            "$DESTDIR$PREFIX/lib/aurora" \
            "$DESTDIR$PREFIX/share/doc/aurora" \

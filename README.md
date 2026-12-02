@@ -42,15 +42,21 @@ invocation it would run.
 
 ## Install
 
-From the release tarball:
+Download the release tarball and verify it:
 
 ```sh
+curl -LO https://github.com/agent345345/aurora/releases/download/v1.0.0/aurora-1.0.0-linux-x86_64.tar.gz
+echo "41ae2a8c260ec881c77755bb769892d1b9b66239c8fbfd19dcda99ce9f14b660  aurora-1.0.0-linux-x86_64.tar.gz" | sha256sum -c -
 tar xf aurora-1.0.0-linux-x86_64.tar.gz
 cd aurora-1.0.0
 ./install.sh                  # installs into ~/.local
 # or: PREFIX=/usr/local sudo ./install.sh
 aurora doctor
 ```
+
+Working from a source checkout instead? `./install.sh` downloads a
+full-featured FFmpeg engine once if `lib/aurora/aurora-core` is absent; set
+`AURORA_ENGINE=/path/to/ffmpeg` to use your own build.
 
 The tarball is self-contained: the CLI, a full-featured media engine, and a
 branded probe. No Python packages, no shared-library hunting, no network.
